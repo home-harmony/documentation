@@ -66,26 +66,28 @@ DELETE /families/{id}/members/{mid}      # Owner only: soft-delete a family memb
 
 ### 2.3 Payment Accounts (`accounts_service`)
 ```http
-GET    /accounts                         # Requires ViewAllAccounts (sees all active) or ManageOwnAccounts (sees own); else 403 INSUFFICIENT_ROLE
+GET    /accounts?include_deleted=false   # Requires ViewAllAccounts (sees all active) or ManageOwnAccounts (sees own); optional ?include_deleted=true includes soft-deleted accounts; else 403 INSUFFICIENT_ROLE
 POST   /accounts                         # Requires ManageOwnAccounts: register credit_card / debit_card / cash / bank_account
-GET    /accounts/{id}                    # Account owner (ManageOwnAccounts) or ViewAllAccounts: details + derived SignedMoney current_balance
+GET    /accounts/{id}                    # Account owner (ManageOwnAccounts) or ViewAllAccounts: details + derived SignedMoney current_balance (410 ACCOUNT_DELETED if soft-deleted)
 PUT    /accounts/{id}                    # Account owner (ManageOwnAccounts) or Family Owner: update name / credit_limit / last_four / bank_name / color / included_in_budget
 DELETE /accounts/{id}                    # Account owner (ManageOwnAccounts) or Family Owner: soft-delete account
-GET    /accounts/{id}/snapshots          # Account owner (ManageOwnAccounts) or ViewAllAccounts: monthly closing balance history (AccountBalanceSnapshots)
+GET    /accounts/{id}/snapshots          # Account owner (ManageOwnAccounts) or ViewAllAccounts: monthly closing balance history (AccountBalanceSnapshots; 410 ACCOUNT_DELETED if soft-deleted)
 ```
 
 #### 2.3.1 Payment Accounts Wire Contracts (`accounts_service`)
 
-| Route | Auth Scope | Request Body | Success Response | Domain Events Emitted |
+| Route | Auth Scope | Request Body / Query | Success Response | Domain Events Emitted |
 | :--- | :--- | :--- | :--- | :--- |
-| `GET /accounts` | `ViewAllAccounts \| ManageOwnAccounts` | — | `200 OK` `{ items: [AccountResponse] }` *(with derived `current_balance: { amount: "-120.50", currency: "USD" }`)* | — |
+| `GET /accounts` | `ViewAllAccounts \| ManageOwnAccounts` | Optional `?include_deleted=true\|false` *(default `false`: active `deleted_at IS NULL` only; `true` includes soft-deleted accounts so historical ledger views can resolve closed accounts without changing default active portfolio behavior)* | `200 OK` `{ items: [AccountResponse] }` *(includes `deleted_at: ISO8601 \| null` and derived `current_balance: { amount: "-120.50", currency: "USD" }`)* | — |
 | `POST /accounts` | `ManageOwnAccounts` | `{ name, kind, currency, opening_balance?: string, credit_limit?: string, last_four?: string, bank_name?: string, color?: string, included_in_budget?: bool, owner_member_id?: UUID }` *(only `Role::Owner` may specify another active `owner_member_id`; `credit_limit` allowed strictly when `kind == "credit_card"`)* | `201 Created` `AccountResponse` | `AccountRegistered` |
-| `GET /accounts/{id}` | `ViewAllAccounts \| ManageOwnAccounts` (own) | — | `200 OK` `AccountResponse` | — |
+| `GET /accounts/{id}` | `ViewAllAccounts \| ManageOwnAccounts` (own) | — | `200 OK` `AccountResponse` *(soft-deleted accounts return `410 ACCOUNT_DELETED`, matching `GET /families/{id}` `410 FAMILY_DELETED` and `Slice U2` recovery)* | — |
 | `PUT /accounts/{id}` | Account owner (`ManageOwnAccounts`) or `Role::Owner` | `{ name, credit_limit?: string \| null, last_four?: string \| null, bank_name?: string \| null, color?: string \| null, included_in_budget: bool }` *(`currency`, `kind`, `owner_member_id`, and `opening_balance` are immutable)* | `200 OK` `AccountResponse` | *(None)* |
 | `DELETE /accounts/{id}` | Account owner (`ManageOwnAccounts`) or `Role::Owner` | — | `204 No Content` | *(None)* |
-| `GET /accounts/{id}/snapshots` | `ViewAllAccounts \| ManageOwnAccounts` (own) | Query: `?limit=24&cursor=...` | `200 OK` `{ items: [{ id, account_id, year_month, closing_balance: { amount, currency }, computed_at }], next_cursor, has_more }` | — |
+| `GET /accounts/{id}/snapshots` | `ViewAllAccounts \| ManageOwnAccounts` (own) | Query: `?limit=24&cursor=...` | `200 OK` `{ items: [{ id, account_id, year_month, closing_balance: { amount, currency }, computed_at }], next_cursor, has_more }` *(soft-deleted accounts return `410 ACCOUNT_DELETED`, matching `GET /families/{id}` `410 FAMILY_DELETED` and `Slice U2` recovery)* | — |
 
-**Accounts Error Codes**: `400 INVALID_ACCOUNT_ID`, `404 ACCOUNT_NOT_FOUND`, `410 ACCOUNT_DELETED`, `422 INVALID_ACCOUNT_NAME`, `422 INVALID_BANK_NAME`, `422 INVALID_LAST_FOUR`, `422 INVALID_HEX_COLOR`, `422 CREDIT_LIMIT_NOT_ALLOWED`, `422 NEGATIVE_AMOUNT`.
+**`AccountResponse` Schema**: `{ id: UUID, family_id: UUID, owner_member_id: UUID, name: string, kind: "credit_card" | "debit_card" | "cash" | "bank_account", currency: string, opening_balance: { amount, currency }, current_balance: { amount, currency }, credit_limit: { amount, currency } | null, last_four: string | null, bank_name: string | null, color: string | null, included_in_budget: bool, created_at: ISO8601, deleted_at: ISO8601 | null }`.
+
+**Accounts Error Codes**: `400 INVALID_ACCOUNT_ID`, `400 INVALID_QUERY_PARAM`, `404 ACCOUNT_NOT_FOUND`, `404 MEMBER_NOT_FOUND` *(when `Role::Owner` specifies an unknown or soft-deleted `owner_member_id` on `POST /accounts`)*, `410 ACCOUNT_DELETED`, `422 INVALID_ACCOUNT_NAME`, `422 INVALID_BANK_NAME`, `422 INVALID_LAST_FOUR`, `422 INVALID_HEX_COLOR`, `422 CREDIT_LIMIT_NOT_ALLOWED`, `422 NEGATIVE_AMOUNT`.
 
 ### 2.4 Ledger & Categories (`ledger_service`)
 ```http

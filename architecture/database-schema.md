@@ -372,7 +372,7 @@ CREATE TABLE exchange_rates (
 
 ---
 
-## 2. Asynchronous Indexes (20 Indexes — 18 Applied + 2 Planned Sprint 3 `Slice B0`)
+## 2. Asynchronous Indexes (20 Indexes)
 
 Indexes are created asynchronously via `CREATE INDEX ASYNC` to respect Aurora DSQL rules (explicit `ASC`/`DESC` sort modifiers are omitted because Aurora DSQL index definitions do not support them; the planner uses backward index scans for `ORDER BY ... DESC`):
 
@@ -389,11 +389,11 @@ CREATE INDEX ASYNC idx_accounts_family ON payment_accounts (family_id);
 CREATE INDEX ASYNC idx_balance_snapshots_account ON account_balance_snapshots (account_id, year_month);
 
 -- 4. Ledger Categories & Transactions
-CREATE INDEX ASYNC idx_categories_family ON ledger_categories (family_id); -- planned Sprint 3 Slice B0
+CREATE INDEX ASYNC idx_categories_family ON ledger_categories (family_id); -- added in Sprint 3 Slice B0
 CREATE INDEX ASYNC idx_tx_family_time ON ledger_transactions (family_id, occurred_at, id);
 CREATE INDEX ASYNC idx_tx_account_src ON ledger_transactions (source_account_id, occurred_at);
 CREATE INDEX ASYNC idx_tx_account_dst ON ledger_transactions (destination_account_id, occurred_at);
-CREATE INDEX ASYNC idx_tx_amendment_of ON ledger_transactions (family_id, amendment_of_id); -- planned Sprint 3 Slice B0
+CREATE INDEX ASYNC idx_tx_amendment_of ON ledger_transactions (family_id, amendment_of_id); -- added in Sprint 3 Slice B0
 
 -- 5. Debt Loans & Payments
 CREATE INDEX ASYNC idx_loan_kinds_family ON debt_loan_kinds (family_id);
