@@ -91,32 +91,36 @@ GET    /accounts/{id}/snapshots          # Account owner (ManageOwnAccounts) or 
 
 ### 2.4 Ledger & Categories (`ledger_service`)
 ```http
-GET    /categories                       # Requires any ledger view/record permission: list global system (family_id = null) + family custom categories
-POST   /categories                       # Requires RecordAnyTransaction (Owner, Member, or Guest with flag): create custom family category
-PUT    /categories/{id}                  # Requires RecordAnyTransaction: update custom family category (system categories return 403/409)
-DELETE /categories/{id}                  # Requires RecordAnyTransaction: soft-delete custom family category
+GET    /categories?kind=...&include_deleted=false # Requires any ledger view/record permission: list global system (family_id = null) + family custom categories; optional ?kind=income|expense|transfer and ?include_deleted=true
+POST   /categories                                # Requires RecordAnyTransaction (Owner, Member, or Guest with flag): create custom family category
+PUT    /categories/{id}                           # Requires RecordAnyTransaction: update custom family category (system categories return 409 CANNOT_MODIFY_SYSTEM_CATEGORY; soft-deleted return 410 CATEGORY_DELETED)
+DELETE /categories/{id}                           # Requires RecordAnyTransaction: soft-delete custom family category (system categories return 409 CANNOT_MODIFY_SYSTEM_CATEGORY; soft-deleted return 410 CATEGORY_DELETED)
 GET    /transactions?cursor=...&limit=50&category=...&account=...&kind=...&from=...&to=...&include_audit=false
-POST   /transactions                     # Record income, expense, transfer, or cash_withdrawal (PositiveMoney > 0, idempotency_key)
-PUT    /transactions/{id}                # Prohibited -> 405 METHOD_NOT_ALLOWED (ADR-0012)
-POST   /transactions/{id}/amend          # Atomic Reversal + Corrected entry with amendment_of_id = {id}, original.deleted_at = NULL (ADR-0012)
-DELETE /transactions/{id}                # Soft-delete transaction (sets deleted_at = now(); emits TransactionDeleted)
+POST   /transactions                              # Record income, expense, transfer, or cash_withdrawal (PositiveMoney > 0, idempotency_key)
+PUT    /transactions/{id}                         # Prohibited -> 405 METHOD_NOT_ALLOWED (ADR-0012)
+POST   /transactions/{id}/amend                   # Atomic Reversal + Corrected entry with amendment_of_id = {id}, original.deleted_at = NULL (ADR-0012)
+DELETE /transactions/{id}                         # Soft-delete transaction (sets deleted_at = now(); emits TransactionDeleted)
 ```
 
 #### 2.4.1 Ledger & Categories Wire Contracts (`ledger_service`)
 
 | Route | Auth Scope | Request Body / Query | Success Response | Domain Events Emitted |
 | :--- | :--- | :--- | :--- | :--- |
-| `GET /categories` | `ViewAllTransactions \| RecordOwnTransactions \| RecordAnyTransaction` | Optional `?kind=income\|expense\|transfer` | `200 OK` `{ items: [{ id, family_id, is_system, name, kind, icon, color }] }` | — |
+| `GET /categories` | `ViewAllTransactions \| RecordOwnTransactions \| RecordAnyTransaction` | Optional `?kind=income\|expense\|transfer` and optional `?include_deleted=true\|false` *(default `false`: active `deleted_at IS NULL` only; `true` includes soft-deleted custom categories, harmonizing with `GET /accounts?include_deleted=true` for historical ledger resolution)* | `200 OK` `{ items: [CategoryResponse] }` *(includes `deleted_at: ISO8601 \| null`)* | — |
 | `POST /categories` | `RecordAnyTransaction` | `{ name, kind, icon?: string, color?: string }` | `201 Created` `CategoryResponse` | *(None)* |
-| `PUT /categories/{id}` | `RecordAnyTransaction` | `{ name, icon?: string \| null, color?: string \| null }` *(`kind` immutable; system categories rejected with `409 CANNOT_MODIFY_SYSTEM_CATEGORY`)* | `200 OK` `CategoryResponse` | *(None)* |
-| `DELETE /categories/{id}` | `RecordAnyTransaction` | — | `204 No Content` *(system categories rejected with `409 CANNOT_MODIFY_SYSTEM_CATEGORY`)* | *(None)* |
+| `PUT /categories/{id}` | `RecordAnyTransaction` | `{ name, icon?: string \| null, color?: string \| null }` *(`kind` immutable; system categories return `409 CANNOT_MODIFY_SYSTEM_CATEGORY`; soft-deleted custom categories return `410 CATEGORY_DELETED`)* | `200 OK` `CategoryResponse` | *(None)* |
+| `DELETE /categories/{id}` | `RecordAnyTransaction` | — | `204 No Content` *(system categories return `409 CANNOT_MODIFY_SYSTEM_CATEGORY`; soft-deleted custom categories return `410 CATEGORY_DELETED`)* | *(None)* |
 | `GET /transactions` | `ViewAllTransactions` (all) or `RecordOwnTransactions` (own recorded or touching own accounts); else `403` | `?cursor=<b64>&limit=1..50&category=<uuid>&account=<uuid>&kind=...&from=<iso>&to=<iso>&include_audit=bool` *(default `include_audit=false` hides superseded originals & `Reversal` rows)* | `200 OK` `{ items: [TransactionResponse], next_cursor, has_more }` *(cross-currency rows include `implied_rate: string` and `fx_spread: { amount, currency } \| null`)* | — |
 | `POST /transactions` | `RecordAnyTransaction` (any active account) or `RecordOwnTransactions` (own accounts only) | `{ kind: "income"\|"expense"\|"transfer"\|"cash_withdrawal", amount: { amount, currency }, destination_amount?: { amount, currency }, source_account_id?: UUID, destination_account_id?: UUID, category_id?: UUID, tags?: string[], description?: string, occurred_at: ISO8601, idempotency_key: UUID }` | `201 Created` (or `200 OK` on matching idempotent replay) `TransactionResponse` | `TransactionRecorded` *(`0` on replay)* |
 | `PUT /transactions/{id}` | Any | Any | `405 Method Not Allowed` (`METHOD_NOT_ALLOWED`) | — |
 | `POST /transactions/{id}/amend` | `RecordAnyTransaction` / `Role::Owner`, or `RecordOwnTransactions` (if `recorded_by == caller` & own accounts) | `{ kind, amount, destination_amount?, source_account_id?, destination_account_id?, category_id?, tags?, description?, occurred_at, idempotency_key: UUID }` | `201 Created` (or `200 OK` on matching replay) `{ reversal: TransactionResponse, corrected: TransactionResponse }` | `TransactionReversed`, `TransactionRecorded` *(`0` on replay)* |
 | `DELETE /transactions/{id}` | `RecordAnyTransaction` / `Role::Owner`, or `RecordOwnTransactions` (if `recorded_by == caller` & own accounts) | — | `204 No Content` | `TransactionDeleted` |
 
-**Ledger Error Codes**: `400 INVALID_TRANSACTION_ID`, `400 INVALID_CATEGORY_ID`, `400 INVALID_CURSOR`, `400 INVALID_PAGE_LIMIT`, `404 TRANSACTION_NOT_FOUND`, `404 CATEGORY_NOT_FOUND`, `405 METHOD_NOT_ALLOWED`, `409 IDEMPOTENCY_CONFLICT`, `409 TRANSACTION_ALREADY_AMENDED`, `409 CANNOT_MODIFY_SYSTEM_CATEGORY`, `410 TRANSACTION_DELETED`, `410 ACCOUNT_DELETED`, `410 CATEGORY_DELETED`, `422 NON_POSITIVE_AMOUNT`, `422 CURRENCY_MISMATCH`, `422 CROSS_CURRENCY_DESTINATION_REQUIRED`, `422 SAME_CURRENCY_DESTINATION_FORBIDDEN`, `422 SAME_ACCOUNT_TRANSFER`, `422 INVALID_CASH_WITHDRAWAL_ACCOUNTS`, `422 CATEGORY_KIND_MISMATCH`, `422 CANNOT_AMEND_REVERSAL`, `422 INVALID_CATEGORY_NAME`, `422 INVALID_CATEGORY_ICON`, `422 INVALID_TAG`, `422 INVALID_DESCRIPTION`.
+**`CategoryResponse` Schema**: `{ id: UUID, family_id: UUID | null, is_system: bool, name: string, kind: "income" | "expense" | "transfer", icon: string | null, color: string | null, deleted_at: ISO8601 | null }`.
+
+**`TransactionResponse` Schema**: `{ id: UUID, family_id: UUID, recorded_by: UUID, kind: "income" | "expense" | "transfer" | "cash_withdrawal" | "loan_payment" | "reversal", amount: { amount, currency }, destination_amount: { amount, currency } | null, source_account_id: UUID | null, destination_account_id: UUID | null, category_id: UUID | null, amendment_of_id: UUID | null, tags: string[], description: string | null, implied_rate: string | null, fx_spread: { amount, currency } | null, occurred_at: ISO8601, created_at: ISO8601, idempotency_key: UUID, deleted_at: ISO8601 | null }`.
+
+**Ledger Error Codes**: `400 INVALID_TRANSACTION_ID`, `400 INVALID_CATEGORY_ID`, `400 INVALID_CURSOR`, `400 INVALID_PAGE_LIMIT`, `400 INVALID_QUERY_PARAM`, `404 ACCOUNT_NOT_FOUND`, `404 TRANSACTION_NOT_FOUND`, `404 CATEGORY_NOT_FOUND`, `405 METHOD_NOT_ALLOWED`, `409 IDEMPOTENCY_CONFLICT`, `409 TRANSACTION_ALREADY_AMENDED`, `409 CANNOT_MODIFY_SYSTEM_CATEGORY`, `410 TRANSACTION_DELETED`, `410 ACCOUNT_DELETED`, `410 CATEGORY_DELETED`, `422 NON_POSITIVE_AMOUNT`, `422 CURRENCY_MISMATCH`, `422 CROSS_CURRENCY_DESTINATION_REQUIRED`, `422 SAME_CURRENCY_DESTINATION_FORBIDDEN`, `422 SAME_ACCOUNT_TRANSFER`, `422 INVALID_CASH_WITHDRAWAL_ACCOUNTS`, `422 CATEGORY_KIND_MISMATCH`, `422 CANNOT_AMEND_REVERSAL`, `422 INVALID_CATEGORY_NAME`, `422 INVALID_CATEGORY_ICON`, `422 INVALID_HEX_COLOR`, `422 INVALID_TAG`, `422 TOO_MANY_TAGS`, `422 INVALID_DESCRIPTION`.
 
 ### 2.5 Debt Planner & Repayment Optimizer
 ```http
