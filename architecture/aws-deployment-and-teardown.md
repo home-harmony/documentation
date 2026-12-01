@@ -2,7 +2,7 @@
 
 > **Scope**: Authoritative product-wide runbook for bootstrapping, operating, scaling across environments (`dev`, `staging`, `prod`), upgrading, recreating, and completely tearing down all FamilyLedger AWS infrastructure under the **Option B2 (3-Stack 1-Way DAG)** architecture (`services` $\rightarrow$ `core` & `data`). Every component operates at **`$0.00` idle cost**.
 >
-> Upgrading an existing **Sprint 1** environment to **Sprint 2**? Use the focused upgrade guide: [`sprint-2/aws-deployment-guide.md`](../roadmap/sprint-2/aws-deployment-guide.md).
+> Upgrading an existing **Sprint 2** environment to **Sprint 3** (or running Sprint 3 workstation verification & smoke tests)? Use the curated runbook: [`sprint-3/aws-deployment-guide.md`](../roadmap/sprint-3/aws-deployment-guide.md). *(Historical Sprint 1 $\rightarrow$ Sprint 2 guide: [`sprint-2/aws-deployment-guide.md`](../roadmap/sprint-2/aws-deployment-guide.md).)*
 
 ---
 
@@ -42,8 +42,12 @@ flowchart TD
     subgraph ServicesStack["3. SAM Stack: familyledger-services-{env} (services-template.yaml)"]
         HttpApi["API Gateway HTTP API + Stage {env}\n(Cognito JWT Authorizer + X-Family-Id CORS)"]
         FamilyFn["Lambda: familyledger-family-service-{env}\n(DSQL_USER=familyledger_app)"]
-        FutureFns["Planned S3-S7 Lambdas:\naccounts, ledger, debt, budget,\nrecurring, planning, notif, fx"]
+        AccountsFn["Lambda: familyledger-accounts-service-{env}\n(DSQL_USER=familyledger_app)"]
+        LedgerFn["Lambda: familyledger-ledger-service-{env}\n(DSQL_USER=familyledger_app)"]
+        FutureFns["Planned S4-S7 Lambdas:\ndebt, budget, recurring,\nplanning, notif, fx"]
         HttpApi --> FamilyFn
+        HttpApi --> AccountsFn
+        HttpApi --> LedgerFn
         HttpApi -.-> FutureFns
     end
 
@@ -51,9 +55,13 @@ flowchart TD
     DataStack -.->|"Fn::ImportValue (ServiceRoleArn, EventBusName)"| ServicesStack
     DSQL -->|"DsqlClusterIdentifier param"| ServiceRole
     DSQL -->|"DsqlClusterIdentifier param"| MigrateRole
-    MigrateFn -->|"DDL Migrations (admin)"| DSQL
+    MigrateFn -->|"DDL Migrations + Seed (admin)"| DSQL
     FamilyFn -->|"Read/Write OCC (familyledger_app)"| DSQL
+    AccountsFn -->|"Read/Write OCC (familyledger_app)"| DSQL
+    LedgerFn -->|"Read/Write OCC (familyledger_app)"| DSQL
     FamilyFn -->|"events:PutEvents"| EventBus
+    AccountsFn -->|"events:PutEvents"| EventBus
+    LedgerFn -->|"events:PutEvents"| EventBus
     FutureFns -.->|"Read/Write OCC + PutEvents"| DSQL
     FutureFns -.-> EventBus
 ```
@@ -72,9 +80,11 @@ flowchart TD
 | **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerEventBus` (`familyledger-events-{env}`) | `AWS::Events::EventBus` | Custom domain event bus replacing Kinesis Data Streams ([`ADR-0017`](../decisions/0017-cdc-and-event-publishing-strategies.md)) | **$0.00** |
 | **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerServiceRole` (`familyledger-service-role-{env}`) | `AWS::IAM::Role` | Least-privilege microservice Lambda role (`dsql:DbConnect` + `events:PutEvents`) | **$0.00** |
 | **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerMigrationRunnerRole` (`familyledger-migration-runner-role-{env}`) | `AWS::IAM::Role` | Schema migration role (`dsql:DbConnect` + `dsql:DbConnectAdmin`) | **$0.00** |
-| **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerMigrateRunnerFunction` (`familyledger-migrate-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda (`provided.al2023`) executing embedded DSQL migrations & `CALL sys.wait_for_job` | **$0.00** |
-| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerApi` (stage `{env}`) | `AWS::Serverless::HttpApi` | HTTP API front-door with `CognitoJwtAuthorizer` + `X-Family-Id` CORS (`services` owns API Gateway from Sprint 2+) | **$0.00** |
-| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerFamilyServiceFunction` (`familyledger-family-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving 9 Identity/Family endpoints as `DSQL_USER=familyledger_app` | **$0.00** |
+| **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerMigrateRunnerFunction` (`familyledger-migrate-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda (`provided.al2023`) executing `43` embedded DSQL migrations, `CALL sys.wait_for_job`, role normalization, and `16` system categories seed | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerApi` (stage `{env}`) | `AWS::Serverless::HttpApi` | HTTP API front-door with `CognitoJwtAuthorizer` + `X-Family-Id` CORS (`24` routes across `3` services in Sprint 3+) | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerFamilyServiceFunction` (`familyledger-family-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `9` Identity/Family endpoints (`Role::Guest`, `member_id`/`permissions`) as `DSQL_USER=familyledger_app` | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerAccountsServiceFunction` (`familyledger-accounts-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `6` Payment Accounts & Monthly Snapshots endpoints (`ADR-0006`) as `DSQL_USER=familyledger_app` | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerLedgerServiceFunction` (`familyledger-ledger-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `9` Categories & Immutable Ledger endpoints (`ADR-0002`, `ADR-0012`, `ADR-0015`) as `DSQL_USER=familyledger_app` | **$0.00** |
 | **SAM CLI Managed** | `aws-sam-cli-managed-default` | CloudFormation + S3 | Shared SAM deployment staging bucket (`resolve_s3 = true`) | **$0.00** |
 
 > [!NOTE]
@@ -165,10 +175,11 @@ When pulling changes onto a workstation or CI runner that has **Docker**, **AWS 
    cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
    ```
-2. **Step B — Docker (or Rancher Desktop) PostgreSQL 16 Schema, Composite FK & Scoped Idempotency Integration Test**:
+2. **Step B — Docker (or Rancher Desktop) PostgreSQL 16 Layer 2a Full Integration Suite (`40` tests)**:
    ```bash
-   # Requires Docker Desktop / daemon running
-   cargo test -p infrastructure --test migrations_pg -- --ignored --nocapture
+   # Requires Docker Desktop / daemon running (migrations_pg 43 migrations / 20 indexes / 16 system categories,
+   # family_repository_pg, payment_account_repository_pg, ledger_repository_pg, account_snapshot_repository_pg)
+   cargo test -p infrastructure -- --ignored --test-threads=1
    ```
 3. **Step C — Dependency Vulnerability Audit**:
    ```bash
@@ -179,14 +190,17 @@ When pulling changes onto a workstation or CI runner that has **Docker**, **AWS 
    cd infrastructure/sam
    sam validate -t template.yaml --lint
    sam validate -t data-stream-template.yaml --lint
+   sam validate -t services-template.yaml --lint
    ```
-5. **Step E — Cross-Compile ARM64 Lambda Binaries (`provided.al2023`)**:
+5. **Step E — Cross-Compile All 5 ARM64 Lambda Binaries (`provided.al2023`)**:
    ```bash
    cd ../..
    cargo lambda build --release --arm64 --package migrate_runner
    cargo lambda build --release --arm64 --package cognito_pre_signup
    cargo lambda build --release --arm64 --package family_service
-   # Sprints 3-7: also build accounts_service, ledger_service, debt_planner_service, etc.
+   cargo lambda build --release --arm64 --package accounts_service
+   cargo lambda build --release --arm64 --package ledger_service
+   # Sprints 4-7: also build debt_planner_service, recurring_service, budget_service, etc.
    ```
 6. **Step F — Angular Web SPA Lint, Tests & Production Build (`frontend-web/`)**:
    ```bash
@@ -298,8 +312,9 @@ aws lambda invoke `
   target\migrate-response.json
 
 Get-Content target\migrate-response.json
-# Expected on fresh cluster (Sprint 2):
-# {"message":"Schema migrations completed successfully","total_migrations":36,"applied_now":36,"already_applied":0,"active_async_jobs":0}
+# Expected on fresh cluster (Sprint 3):
+# {"message":"Schema migrations completed successfully","total_migrations":43,"applied_now":43,"already_applied":0,"active_async_jobs":0}
+# CloudWatch structured logs also report normalized_roles and seeded_categories: 16 (global system categories).
 
 Remove-Item target\migrate-response.json -Force
 ```
@@ -339,19 +354,20 @@ TO familyledger_app;
 
 -- Append-only tables (SELECT + INSERT only; no UPDATE/DELETE)
 GRANT SELECT, INSERT ON TABLE
-  account_balance_snapshots,
   debt_loan_payments,
   debt_repayment_plans,
   recurring_payment_records,
   goal_contributions
 TO familyledger_app;
 
--- Mutable / soft-deletable domain tables (never grant privileges on _sqlx_migrations)
+-- Mutable / soft-deletable domain tables & idempotent snapshot upserts (never grant privileges on _sqlx_migrations)
+-- Note: account_balance_snapshots requires UPDATE for INSERT ... ON CONFLICT (account_id, year_month) DO UPDATE (Sprint 3 Slice B5).
 GRANT SELECT, INSERT, UPDATE ON TABLE
   family_families,
   family_members,
   family_invite_tokens,
   payment_accounts,
+  account_balance_snapshots,
   ledger_categories,
   ledger_transactions,
   debt_loan_kinds,
@@ -365,6 +381,9 @@ TO familyledger_app;
 ```sql
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES TO familyledger_app;
 ```
+
+> [!NOTE]
+> **Upgrading from Sprint 2?** Existing environments bootstrapped under Sprint 2 must run the one-time statement `GRANT UPDATE ON TABLE account_balance_snapshots TO familyledger_app;` as `admin` before deploying Sprint 3 `accounts_service` (see [`sprint-3/aws-deployment-guide.md` Step A3](../roadmap/sprint-3/aws-deployment-guide.md#step-a3-critical-one-time-aurora-dsql-grant-upgrade)).
 
 Verify the IAM mapping and clear the ephemeral password:
 
@@ -385,7 +404,9 @@ Compiles every microservice crate configured in `services-template.yaml` and dep
 ```powershell
 Set-Location $BACKEND_DIR
 cargo lambda build --release --arm64 --package family_service
-# (Future Sprints 3-7: build additional lambda packages before deploying services-template.yaml)
+cargo lambda build --release --arm64 --package accounts_service
+cargo lambda build --release --arm64 --package ledger_service
+# (Future Sprints 4-7: build additional lambda packages before deploying services-template.yaml)
 
 Set-Location $SAM_DIR
 sam validate -t services-template.yaml --lint
@@ -509,6 +530,8 @@ cargo test --workspace
 
 # 2. Rebuild modified ARM64 Lambda binary (or all service Lambdas)
 cargo lambda build --release --arm64 --package family_service
+cargo lambda build --release --arm64 --package accounts_service
+cargo lambda build --release --arm64 --package ledger_service
 
 # 3. Validate & deploy services stack
 Set-Location $SAM_DIR
@@ -532,18 +555,19 @@ Because `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE 
 2. Refresh offline SQLx metadata against Docker PG16 (`cargo sqlx prepare --workspace -- --all-targets`).
 3. Rebuild `migrate_runner`, deploy `familyledger-data-{env}`, and invoke `familyledger-migrate-{env}` (Steps 3–4 of Section 3).
 
-### 4.3 Full-Product Expansion Roadmap (Sprints 3–7 & Custom Domains)
+### 4.3 Full-Product Expansion Roadmap (Sprints 4–7 & Custom Domains)
 
-As remaining bounded contexts and clients ship across Sprints 3–7:
+As remaining bounded contexts and clients ship across Sprints 4–7 (`accounts_service` and `ledger_service` shipped in Sprint 3):
 
-1. **New Bounded-Context Lambdas (Sprints 3–5)**: Add each new crate (`accounts_service`, `ledger_service`, `debt_planner_service`, `recurring_service`, `budget_service`, `planning_service`, `notification_service`, `exchange_rate_fetcher`) under `backend/lambdas/<service>/` wrapping Axum with `tower::ServiceBuilder::new().map_request(api::auth::strip_apigw_stage_prefix)`, wire its `AWS::Serverless::Function` block in `services-template.yaml` reusing `ServiceRoleArn`, `DSQL_ENDPOINT`, `DSQL_USER: familyledger_app`, and `EventBusName`, compile with `cargo lambda build --release --arm64 --package <service>`, and deploy `familyledger-services-{env}`.
-2. **EventBridge Schedules & Bus Rules (Sprints 3–5)**: Define EventBridge Scheduler rules (daily FX sync, month-end account snapshots, 1st-of-month draft budget seeding) and custom bus target rules on `FamilyLedgerEventBus` inside `services-template.yaml`.
+1. **New Bounded-Context Lambdas (Sprints 4–5)**: Add each new crate (`debt_planner_service`, `recurring_service`, `budget_service`, `planning_service`, `notification_service`, `exchange_rate_fetcher`) under `backend/lambdas/<service>/` wrapping Axum with `tower::ServiceBuilder::new().map_request(api::auth::strip_apigw_stage_prefix)`, wire its `AWS::Serverless::Function` block in `services-template.yaml` reusing `ServiceRoleArn`, `DSQL_ENDPOINT`, `DSQL_USER: familyledger_app`, and `EventBusName`, compile with `cargo lambda build --release --arm64 --package <service>`, and deploy `familyledger-services-{env}`.
+2. **EventBridge Schedules & Bus Rules (Sprints 4–6)**: Define EventBridge Scheduler rules (daily FX sync, month-end account snapshots, 1st-of-month draft budget seeding) and custom bus target rules on `FamilyLedgerEventBus` inside `services-template.yaml`.
 3. **AI-Native / SDUI Capabilities (Sprint 6+, `ADR-0018`)**: Add least-privilege `bedrock:InvokeModel` IAM statements on the dedicated AI assistant Lambda role and verify CSP `connect-src` in `template.yaml` covers any streaming endpoint introduced.
 4. **Custom Production Domain & Flutter Mobile OAuth Callbacks (`prod`)**: For a custom web domain (`app.<domain>`), attach an ACM certificate in `us-east-1` (`Aliases` + `ViewerCertificate`) to `FamilyLedgerCdn`, point Route 53 Alias records to CloudFront, and update `CognitoCallbackUrl`/`CognitoLogoutUrl` (and append Flutter Android custom scheme callbacks to `FamilyLedgerWebAppClient` or a dedicated mobile app client when mobile ships).
 
-### 4.4 Upgrading Sprint 1 $\rightarrow$ Sprint 2
+### 4.4 Sprint Upgrade Runbooks
 
-Follow the dedicated step-by-step upgrade runbook (handles dropping `FamilyLedgerApi` from `core` first, running `34` $\rightarrow$ `36` migrations, bootstrapping `familyledger_app`, and smoke-testing all 9 endpoints): [`sprint-2/aws-deployment-guide.md`](../roadmap/sprint-2/aws-deployment-guide.md).
+- **Upgrading Sprint 2 $\rightarrow$ Sprint 3**: Follow the curated Sprint 3 runbook (covers `36` $\rightarrow$ `43` migrations, `'other'` $\rightarrow$ `'guest'` normalization, `16` system categories, mandatory `GRANT UPDATE ON TABLE account_balance_snapshots TO familyledger_app;`, deploying `accounts_service` + `ledger_service`, and live CLI smoke tests): [`sprint-3/aws-deployment-guide.md`](../roadmap/sprint-3/aws-deployment-guide.md).
+- **Upgrading Sprint 1 $\rightarrow$ Sprint 2**: Follow the historical Sprint 2 upgrade runbook: [`sprint-2/aws-deployment-guide.md`](../roadmap/sprint-2/aws-deployment-guide.md).
 
 ### 4.5 Clean 3-Stack Recreation (Preserving Existing Aurora DSQL Cluster)
 
@@ -557,10 +581,13 @@ sam delete --stack-name "familyledger-data-$ENV"     --region $REGION --no-promp
 # (Empty S3 SPA bucket if non-empty — see Section 5.2)
 sam delete --stack-name "familyledger-core-$ENV"     --region $REGION --no-prompts
 
-# 2. Rebuild both ARM64 Lambdas
+# 2. Rebuild all 5 ARM64 Lambdas
 Set-Location $BACKEND_DIR
+cargo lambda build --release --arm64 --package cognito_pre_signup
 cargo lambda build --release --arm64 --package migrate_runner
 cargo lambda build --release --arm64 --package family_service
+cargo lambda build --release --arm64 --package accounts_service
+cargo lambda build --release --arm64 --package ledger_service
 
 # 3. Redeploy in forward DAG order (core -> data -> migrate -> services)
 Set-Location $SAM_DIR
@@ -573,7 +600,10 @@ After recreation, re-run Step 7 (`backend/.env.{env}` sync — `COGNITO_USER_POO
 
 ### 4.6 Observability & Common Pitfalls
 
-- **Tail Lambda Logs**: `aws logs tail "/aws/lambda/familyledger-family-service-$ENV" --since 30m --follow --region $REGION`
+- **Tail Lambda Logs**:
+  - `aws logs tail "/aws/lambda/familyledger-family-service-$ENV" --since 30m --follow --region $REGION`
+  - `aws logs tail "/aws/lambda/familyledger-accounts-service-$ENV" --since 30m --follow --region $REGION`
+  - `aws logs tail "/aws/lambda/familyledger-ledger-service-$ENV" --since 30m --follow --region $REGION`
 - **Inspect Async Index Jobs on DSQL**: Connect via `psql` and run `SELECT * FROM sys.jobs;`
 - **Cognito JWT Validation**: API Gateway's `CognitoJwtAuthorizer` checks `aud = CognitoWebAppClientId`, so HTTP clients must present Cognito **`IdToken`** (not `AccessToken`).
 - **API Gateway Stage Prefix**: `lambda_http` passes `/{env}/...` paths to Axum; all HTTP Lambdas strip the leading stage segment via `api::auth::strip_apigw_stage_prefix`.

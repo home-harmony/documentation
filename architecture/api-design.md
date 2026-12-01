@@ -87,7 +87,7 @@ GET    /accounts/{id}/snapshots          # Account owner (ManageOwnAccounts) or 
 
 **`AccountResponse` Schema**: `{ id: UUID, family_id: UUID, owner_member_id: UUID, name: string, kind: "credit_card" | "debit_card" | "cash" | "bank_account", currency: string, opening_balance: { amount, currency }, current_balance: { amount, currency }, credit_limit: { amount, currency } | null, last_four: string | null, bank_name: string | null, color: string | null, included_in_budget: bool, created_at: ISO8601, deleted_at: ISO8601 | null }`.
 
-**Accounts Error Codes**: `400 INVALID_ACCOUNT_ID`, `400 INVALID_QUERY_PARAM`, `404 ACCOUNT_NOT_FOUND`, `404 MEMBER_NOT_FOUND` *(when `Role::Owner` specifies an unknown or soft-deleted `owner_member_id` on `POST /accounts`)*, `410 ACCOUNT_DELETED`, `422 INVALID_ACCOUNT_NAME`, `422 INVALID_BANK_NAME`, `422 INVALID_LAST_FOUR`, `422 INVALID_HEX_COLOR`, `422 CREDIT_LIMIT_NOT_ALLOWED`, `422 NEGATIVE_AMOUNT`.
+**Accounts Error Codes**: `400 INVALID_ACCOUNT_ID`, `400 INVALID_CURSOR`, `400 INVALID_PAGE_LIMIT`, `400 INVALID_QUERY_PARAM`, `404 ACCOUNT_NOT_FOUND`, `404 MEMBER_NOT_FOUND` *(when `Role::Owner` specifies an unknown or soft-deleted `owner_member_id` on `POST /accounts`)*, `410 ACCOUNT_DELETED`, `422 INVALID_ACCOUNT_NAME`, `422 INVALID_BANK_NAME`, `422 INVALID_LAST_FOUR`, `422 INVALID_HEX_COLOR`, `422 CREDIT_LIMIT_NOT_ALLOWED`, `422 NEGATIVE_AMOUNT`.
 
 ### 2.4 Ledger & Categories (`ledger_service`)
 ```http
