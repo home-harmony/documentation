@@ -99,7 +99,7 @@ GET    /transactions?cursor=...&limit=50&category=...&account=...&kind=...&from=
 POST   /transactions                              # Record income, expense, transfer, or cash_withdrawal (PositiveMoney > 0, idempotency_key); occurred_at may be in any month (no closed periods)
 PUT    /transactions/{id}                         # Prohibited -> 405 METHOD_NOT_ALLOWED (ADR-0012)
 POST   /transactions/{id}/amend                   # Atomic Reversal (occurred_at = original.occurred_at) + Corrected entry (client occurred_at) with amendment_of_id = {id}, original.deleted_at = NULL (ADR-0012)
-DELETE /transactions/{id}                         # Soft-delete transaction (sets deleted_at = now() once; repeat -> 410 TRANSACTION_DELETED; emits TransactionDeleted)
+DELETE /transactions/{id}                         # Soft-delete transaction (sets deleted_at = now() once; repeat -> 410 TRANSACTION_DELETED; already amended -> 409 TRANSACTION_ALREADY_AMENDED; emits TransactionDeleted)
 ```
 
 #### 2.4.1 Ledger & Categories Wire Contracts (`ledger_service`)
@@ -114,7 +114,7 @@ DELETE /transactions/{id}                         # Soft-delete transaction (set
 | `POST /transactions` | `RecordAnyTransaction` (any active account) or `RecordOwnTransactions` (own accounts only) | `{ kind: "income"\|"expense"\|"transfer"\|"cash_withdrawal", amount: { amount, currency }, destination_amount?: { amount, currency }, source_account_id?: UUID, destination_account_id?: UUID, category_id?: UUID, tags?: string[], description?: string, occurred_at: ISO8601, idempotency_key: UUID }` | `201 Created` (or `200 OK` on matching idempotent replay) `TransactionResponse` | `TransactionRecorded` *(`0` on replay)* |
 | `PUT /transactions/{id}` | Any | Any | `405 Method Not Allowed` (`METHOD_NOT_ALLOWED`) | — |
 | `POST /transactions/{id}/amend` | `RecordAnyTransaction` / `Role::Owner`, or `RecordOwnTransactions` (if `recorded_by == caller` **and** the caller owns every account touched by the original **and** by the corrected entry) | `{ kind, amount, destination_amount?, source_account_id?, destination_account_id?, category_id?, tags?, description?, occurred_at, idempotency_key: UUID }` | `201 Created` (or `200 OK` on matching replay) `{ reversal: TransactionResponse, corrected: TransactionResponse }` *(`reversal.occurred_at == original.occurred_at`; `corrected.occurred_at` = request value, any month)* | `TransactionReversed`, `TransactionRecorded` *(`0` on replay)* |
-| `DELETE /transactions/{id}` | `RecordAnyTransaction` / `Role::Owner`, or `RecordOwnTransactions` (if `recorded_by == caller` **and** the caller owns every account the transaction touches) | — | `204 No Content` *(already deleted → `410 TRANSACTION_DELETED`, nothing changes)* | `TransactionDeleted` |
+| `DELETE /transactions/{id}` | `RecordAnyTransaction` / `Role::Owner`, or `RecordOwnTransactions` (if `recorded_by == caller` **and** the caller owns every account the transaction touches) | — | `204 No Content` *(already deleted → `410 TRANSACTION_DELETED`, nothing changes; already amended → `409 TRANSACTION_ALREADY_AMENDED`, `LD-16`)* | `TransactionDeleted` |
 
 **`CategoryResponse` Schema**: `{ id: UUID, family_id: UUID | null, is_system: bool, name: string, kind: "income" | "expense" | "transfer", icon: string | null, color: string | null, deleted_at: ISO8601 | null }`.
 
