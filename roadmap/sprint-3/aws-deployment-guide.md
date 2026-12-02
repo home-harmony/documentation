@@ -325,6 +325,14 @@ aws cloudformation describe-stacks \
   --output table
 ```
 
+> [!IMPORTANT]
+> **One-Time DSQL IAM Binding for `snapshot_worker`**:
+> `FamilyLedgerSnapshotWorkerFunction` runs under its own least-privilege role (`familyledger-snapshot-worker-role-${ENV}`, created in `services-template.yaml`) with `DSQL_USER=familyledger_app`. After deploying `services-template.yaml` for the first time (in Path A or Path B), connect to Aurora DSQL as `admin` once and run:
+> ```sql
+> AWS IAM GRANT familyledger_app TO 'arn:aws:iam::<ACCOUNT_ID>:role/familyledger-snapshot-worker-role-<ENV>';
+> ```
+> Then confirm `SELECT * FROM sys.iam_pg_role_mappings;` lists both `familyledger-service-role-<ENV>` and `familyledger-snapshot-worker-role-<ENV>` before clearing `PGPASSWORD`.
+
 Proceed to [§5 Live AWS Smoke-Test Verification](#5-live-aws-smoke-test-verification-cognito-idtoken--x-family-id).
 
 ### 3.5 Path C: Routine Services-Only Redeploy

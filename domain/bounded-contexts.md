@@ -78,11 +78,12 @@ Registry of all payment instruments across family members (Credit Cards, Debit C
   - `id: SnapshotId` (`AccountBalanceSnapshotId`, UUID v7)
   - `account_id: AccountId`
   - `family_id: FamilyId`
-  - `year_month: YearMonth`   -- 'YYYY-MM'
-  - `closing_balance: SignedMoney` -- signed decimal + `CurrencyCode` (folds in `opening_balance` on the first snapshot)
+  - `year_month: YearMonth`   -- `'YYYY-MM'`
+  - `closing_balance: SignedMoney` -- signed decimal + `CurrencyCode` (watermarked balance of rows `occurred_at <= EOM(year_month)` visible at `as_of`)
+  - `as_of: DateTime<Utc>` -- `SnapshotWatermark` (`computed_at - WATERMARK_LAG`)
   - `computed_at: DateTime<Utc>`
 
-*Note: Current balance for display = latest snapshot `closing_balance` + delta from active (`deleted_at IS NULL`) ledger transactions since snapshot month-end (or `opening_balance` + full active ledger sum before the first snapshot). Snapshot computation runs monthly on EventBridge Scheduler trigger (wired in Sprint 6).*
+*Note: `derive_current_balance` reads the latest snapshot `S` + three watermarked delta terms inside one `BEGIN READ ONLY` transaction: (a) active rows `occurred_at > EOM(S.year_month)`, (b) active backdated rows `occurred_at <= EOM(S.year_month) AND created_at > S.as_of`, minus (c) rows already folded into `S` (`created_at <= S.as_of`) that were later soft-deleted (`deleted_at > S.as_of`). Asynchronous forward rebuilds run via `snapshot_worker` (EventBridge -> SQS + nightly sweep + 1st-of-month close after `WATERMARK_LAG`).*
 
 ---
 
@@ -104,7 +105,7 @@ Double-entry compatible financial movement recording and category management. Ma
   - `destination_amount: Option<PositiveMoney>` -- required iff source and destination account currencies differ on `Transfer`, `CashWithdrawal`, or their `Reversal`; forbidden when currencies match.
   - `source_account_id: Option<AccountId>`
   - `destination_account_id: Option<AccountId>`
-  - `category_id: Option<CategoryId>` -- required for `Income` (`CategoryKind::Income`) and `Expense` (`CategoryKind::Expense`); optional (`CategoryKind::Transfer`) for `Transfer` and `CashWithdrawal`; `None` for `LoanPayment` and `Reversal`.
+  - `category_id: Option<CategoryId>` -- required for `Income` (`CategoryKind::Income`) and `Expense` (`CategoryKind::Expense`); optional (`CategoryKind::Transfer`) for `Transfer` and `CashWithdrawal`; `None` for `LoanPayment`; `Reversal` preserves the original transaction's `category_id`.
   - `tags: Vec<Tag>` (`<= 20` unique trimmed tags, `1..=40` chars each)
   - `description: Option<TransactionDescription>` (`1..=500` chars)
   - `occurred_at: DateTime<Utc>`, `created_at: DateTime<Utc>`
