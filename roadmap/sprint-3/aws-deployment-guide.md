@@ -1,11 +1,11 @@
 # Sprint 3 AWS Deployment & Redeploy Guide — FamilyLedger
 
-> **Scope**: Curated, copy-pasteable workstation & CI runbook for deploying or upgrading **FamilyLedger Sprint 3** (`family_service` with `Role::Guest` + `accounts_service` + `ledger_service` + `43` Aurora DSQL migrations + `16` system categories) under the **Option B2 (3-Stack 1-Way DAG)** architecture (`services` $\rightarrow$ `core` & `data`).
+> **Scope**: Curated, copy-pasteable workstation & CI runbook for deploying or upgrading **FamilyLedger Sprint 3** (`family_service` with `Role::Guest` + `accounts_service` + `ledger_service` + `snapshot_worker` + `47` Aurora DSQL migrations / `24` async indexes + `16` system categories) under the **Option B2 (3-Stack 1-Way DAG)** architecture (`services` $\rightarrow$ `core` & `data`).
 >
 > Designed for a workstation or CI runner equipped with **AWS CLI v2**, **AWS SAM CLI**, **Docker**, **`sqlx-cli`**, **`cargo-lambda`**, **`zig`**, and authenticated AWS credentials.
 > For full multi-environment architecture, IAM policies, and teardown procedures, see [`aws-deployment-and-teardown.md`](../../architecture/aws-deployment-and-teardown.md).
 >
-> **Pending (Phase 1 review fix, task A6):** the fix plan adds a `snapshot_worker` Lambda (ADR-0006, revised 2026-12-02) with an EventBridge rule for `TransactionRecorded` / `TransactionReversed` / `TransactionDeleted` → Standard SQS queue + DLQ (5s batch window, `ReportBatchItemFailures`), a month-end close schedule (1st of month, 00:10 UTC) and a nightly sweep schedule. Because the application is not currently running, `account_balance_snapshots.as_of` is updated directly in the `CREATE TABLE` DDL (`20260616000005_create_account_balance_snapshots.sql`) alongside new async index migrations for `ledger_transactions`. Deployment steps will be added here when that task is implemented; see [`sprint_3_phase1_review_fix_plan.md`](sprint_3_phase1_review_fix_plan.md) §A6.
+> **Watermarked Snapshots & Async Worker (ADR-0006, revised 2026-12-02)**: `services-template.yaml` deploys `FamilyLedgerSnapshotWorkerFunction` (`snapshot_worker`) triggered by `LedgerEventsToSnapshotQueueRule` $\rightarrow$ `SnapshotRebuildQueue` (`MaximumBatchingWindowInSeconds: 5`, `ReportBatchItemFailures`, redrive to `SnapshotRebuildDlq` after 5 receives) plus two EventBridge Scheduler schedules (`SnapshotNightlySweepSchedule` at `02:00 UTC` daily, `SnapshotMonthEndCloseSchedule` at `00:10 UTC` on the 1st). Because Sprint 3 has not launched yet, `20260616000005_create_account_balance_snapshots.sql` includes `as_of TIMESTAMPTZ NOT NULL` directly in the initial `CREATE TABLE`, paired with 4 async `ledger_transactions` index migrations (`20261202000001`–`20261202000004`).
 
 ---
 
@@ -69,7 +69,7 @@ export SERVICE_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/familyledger-service-ro
 
 ### 1.2 Offline Rust Verification Gate *(Verified Locally)*
 
-Confirm zero lints, all **373** unit/spec/router tests passing (including `domain --test spec_traceability` and `infrastructure --test migration_invariants` for `43` migrations / `20` indexes), and offline SQLx compilation:
+Confirm zero lints, all unit/spec/router tests passing (including `domain --test spec_traceability` and `infrastructure --test migration_invariants` for `47` migrations / `24` indexes), and offline SQLx compilation:
 
 ```bash
 cd "$BACKEND_DIR"
@@ -80,7 +80,7 @@ SQLX_OFFLINE=true cargo check --workspace --all-targets
 
 ### 1.3 Docker PostgreSQL 16 Layer 2a Suite *(Workstation Gate)*
 
-With Docker running, execute all **40** Testcontainers PostgreSQL 16 integration tests (`migrations_pg` verifying all `43` migrations / `20` indexes / `16` seeded system categories, `family_repository_pg`, `payment_account_repository_pg`, `ledger_repository_pg`, and `account_snapshot_repository_pg`):
+With Docker running, execute the Testcontainers PostgreSQL 16 integration tests (`migrations_pg` verifying all `47` migrations / `24` indexes / `16` seeded system categories, `family_repository_pg`, `payment_account_repository_pg`, `ledger_repository_pg`, and `account_snapshot_repository_pg` acceptance tests `T1`–`T16`):
 
 ```bash
 cd "$BACKEND_DIR"
@@ -112,7 +112,7 @@ sam validate -t services-template.yaml --lint
 
 ---
 
-## 2. Cross-Compile All 5 ARM64 Lambda Binaries (`provided.al2023`)
+## 2. Cross-Compile All 6 ARM64 Lambda Binaries (`provided.al2023`)
 
 Compile the ARM64 Linux musl bootstrap binaries into `backend/target/lambda/<package>/bootstrap` before running `sam deploy`. Omit `cognito_pre_signup` when doing a Path A upgrade or Path C services-only redeploy where `core` did not change.
 
@@ -123,11 +123,12 @@ Set-Location $BACKEND_DIR
 # Build cognito_pre_signup only for Path B (fresh bootstrap) or when core changed:
 cargo lambda build --release --arm64 --package cognito_pre_signup
 
-# Build data + services Lambdas (required for Path A & Path B):
+# Build data + services + worker Lambdas (required for Path A & Path B):
 cargo lambda build --release --arm64 --package migrate_runner
 cargo lambda build --release --arm64 --package family_service
 cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
+cargo lambda build --release --arm64 --package snapshot_worker
 ```
 
 **Bash / Zsh:**
@@ -137,11 +138,12 @@ cd "$BACKEND_DIR"
 # Build cognito_pre_signup only for Path B (fresh bootstrap) or when core changed:
 cargo lambda build --release --arm64 --package cognito_pre_signup
 
-# Build data + services Lambdas (required for Path A & Path B):
+# Build data + services + worker Lambdas (required for Path A & Path B):
 cargo lambda build --release --arm64 --package migrate_runner
 cargo lambda build --release --arm64 --package family_service
 cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
+cargo lambda build --release --arm64 --package snapshot_worker
 ```
 
 Verify each required binary exists at `backend/target/lambda/<package>/bootstrap`.
@@ -150,7 +152,7 @@ Verify each required binary exists at `backend/target/lambda/<package>/bootstrap
 
 ## 3. Path A: Upgrade / Redeploy Existing Sprint 2 Environment
 
-Execute Steps **A1 $\rightarrow$ A4** strictly in order to upgrade a live Sprint 2 environment (`36` migrations, `family_service` only) to Sprint 3 (`43` migrations, `16` system categories, `Role::Guest`, `accounts_service`, `ledger_service`).
+Execute Steps **A1 $\rightarrow$ A4** strictly in order to upgrade a live Sprint 2 environment (`36` migrations, `family_service` only) to Sprint 3 (`47` migrations, `16` system categories, `Role::Guest`, `accounts_service`, `ledger_service`, `snapshot_worker`).
 
 > [!WARNING]
 > **Frontend Coordination (`"other"` $\rightarrow$ `"guest"`, `FM-32`)**:
@@ -159,7 +161,7 @@ Execute Steps **A1 $\rightarrow$ A4** strictly in order to upgrade a live Sprint
 ### Step A1: Deploy `familyledger-data-{env}` (Updated `migrate_runner`)
 
 Deploys the updated `migrate_runner` binary containing:
-- **7 new Sprint 3 1-DDL migrations** (`36` $\rightarrow$ `43` total): dropping/re-adding `role` `CHECK` constraints (`NOT VALID`) on `family_members` and `family_invite_tokens`, adding `payment_accounts.opening_balance`, and creating async indexes `idx_categories_family` and `idx_tx_amendment_of`.
+- **11 new Sprint 3 1-DDL migrations** (`36` $\rightarrow$ `47` total, `20` $\rightarrow$ `24` indexes): dropping/re-adding `role` `CHECK` constraints (`NOT VALID`) on `family_members` and `family_invite_tokens`, adding `payment_accounts.opening_balance`, creating `account_balance_snapshots` directly with `as_of TIMESTAMPTZ NOT NULL`, creating async indexes `idx_categories_family` and `idx_tx_amendment_of`, plus the 4 watermark visibility async indexes (`idx_tx_account_src_created`, `idx_tx_account_dst_created`, `idx_tx_account_src_deleted`, `idx_tx_account_dst_deleted`).
 - Post-migration Rust normalizer rewriting any legacy `'other'` rows to `'guest'`, idempotent `ALTER TABLE ASYNC ... VALIDATE CONSTRAINT`, and idempotent seeding of **16 global system categories** (`family_id IS NULL`).
 
 **PowerShell:**
@@ -226,7 +228,7 @@ aws logs tail "/aws/lambda/familyledger-migrate-${ENV}" --since 5m --region "$RE
 **Expected Verification Output (Upgrading from Sprint 2):**
 1. Lambda JSON response:
    ```json
-   {"message":"Schema migrations completed successfully","total_migrations":43,"applied_now":7,"already_applied":36,"active_async_jobs":0}
+   {"message":"Schema migrations completed successfully","total_migrations":47,"applied_now":11,"already_applied":36,"active_async_jobs":0}
    ```
 2. CloudWatch structured log entry containing `"message":"Schema migrations completed"`, `normalized_roles` (count of legacy `'other'` rows updated to `'guest'`, `0` if none), and `seeded_categories: 16` (`0` on subsequent idempotent re-invocations).
 3. Optional DSQL job audit (while connected in Step A3 below): `SELECT * FROM sys.jobs;` should report zero pending async index/validation jobs.
@@ -281,9 +283,9 @@ Remove-Item Env:\PGPASSWORD
 unset PGPASSWORD
 ```
 
-### Step A4: Deploy `familyledger-services-{env}` (All 3 Services / 24 HTTP Routes)
+### Step A4: Deploy `familyledger-services-{env}` (All 4 Lambdas / 24 HTTP Routes + Snapshot Worker)
 
-Deploys the updated `family_service` (`9` routes) alongside the two new Sprint 3 Lambdas — `accounts_service` (`6` routes) and `ledger_service` (`9` routes, including `PUT /transactions/{id}` wired to emit RFC 9457 `405 METHOD_NOT_ALLOWED`) — adding **15 new HTTP routes** (`24` total) on `FamilyLedgerApi`.
+Deploys the updated `family_service` (`9` routes), `accounts_service` (`6` routes), `ledger_service` (`9` routes, including `PUT /transactions/{id}` wired to emit RFC 9457 `405 METHOD_NOT_ALLOWED`), and `snapshot_worker` (`SnapshotRebuildQueue` + `SnapshotRebuildDlq`, `LedgerEventsToSnapshotQueueRule`, `SnapshotNightlySweepSchedule`, `SnapshotMonthEndCloseSchedule`) — **24** HTTP routes total on `FamilyLedgerApi` plus async snapshot rebuilds.
 
 **PowerShell:**
 ```powershell
@@ -294,6 +296,7 @@ sam deploy `
   --config-file samconfig-services.toml `
   --stack-name "familyledger-services-$ENV" `
   --s3-prefix "familyledger-services-$ENV" `
+  --capabilities CAPABILITY_NAMED_IAM `
   --parameter-overrides "Environment=$ENV DsqlClusterIdentifier=$DSQL_ID CoreStackName=familyledger-core-$ENV DataStackName=familyledger-data-$ENV"
 
 aws cloudformation describe-stacks `
@@ -312,6 +315,7 @@ sam deploy \
   --config-file samconfig-services.toml \
   --stack-name "familyledger-services-${ENV}" \
   --s3-prefix "familyledger-services-${ENV}" \
+  --capabilities CAPABILITY_NAMED_IAM \
   --parameter-overrides "Environment=${ENV} DsqlClusterIdentifier=${DSQL_ID} CoreStackName=familyledger-core-${ENV} DataStackName=familyledger-data-${ENV}"
 
 aws cloudformation describe-stacks \
@@ -334,6 +338,7 @@ cargo test --workspace
 cargo lambda build --release --arm64 --package family_service
 cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
+cargo lambda build --release --arm64 --package snapshot_worker
 
 cd "$SAM_DIR"
 sam validate -t services-template.yaml --lint
@@ -342,6 +347,7 @@ sam deploy \
   --config-file samconfig-services.toml \
   --stack-name "familyledger-services-${ENV}" \
   --s3-prefix "familyledger-services-${ENV}" \
+  --capabilities CAPABILITY_NAMED_IAM \
   --parameter-overrides "Environment=${ENV} DsqlClusterIdentifier=${DSQL_ID} CoreStackName=familyledger-core-${ENV} DataStackName=familyledger-data-${ENV}"
 ```
 
@@ -354,13 +360,13 @@ For a brand-new `dev`, `staging`, or `prod` environment with zero existing resou
 1. **Provision Aurora DSQL Cluster**:
    - Run `aws dsql create-cluster --region $REGION --tags Environment=$ENV,Project=FamilyLedger` and wait until `status == ACTIVE`. Record `$DSQL_ID` and `$DSQL_ENDPOINT`.
 2. **Deploy `familyledger-core-{env}` (`template.yaml`)**:
-   - Ensure `cognito_pre_signup` is compiled ([§2](#2-cross-compile-all-5-arm64-lambda-binaries-providedal2023)), then `sam deploy --template-file template.yaml --config-file samconfig.toml --stack-name "familyledger-core-$ENV" ...`.
+   - Ensure `cognito_pre_signup` is compiled ([§2](#2-cross-compile-all-6-arm64-lambda-binaries-providedal2023)), then `sam deploy --template-file template.yaml --config-file samconfig.toml --stack-name "familyledger-core-$ENV" ...`.
 3. **Deploy `familyledger-data-{env}` (`data-stream-template.yaml`)**:
-   - Ensure `migrate_runner` is compiled ([§2](#2-cross-compile-all-5-arm64-lambda-binaries-providedal2023)), then `sam deploy --template-file data-stream-template.yaml --config-file samconfig-data.toml --stack-name "familyledger-data-$ENV" --capabilities CAPABILITY_NAMED_IAM --parameter-overrides "Environment=$ENV DsqlClusterIdentifier=$DSQL_ID"`.
+   - Ensure `migrate_runner` is compiled ([§2](#2-cross-compile-all-6-arm64-lambda-binaries-providedal2023)), then `sam deploy --template-file data-stream-template.yaml --config-file samconfig-data.toml --stack-name "familyledger-data-$ENV" --capabilities CAPABILITY_NAMED_IAM --parameter-overrides "Environment=$ENV DsqlClusterIdentifier=$DSQL_ID"`.
 4. **Invoke `familyledger-migrate-{env}`**:
    - Invoke with payload `'{}'` and verify:
      ```json
-     {"message":"Schema migrations completed successfully","total_migrations":43,"applied_now":43,"already_applied":0,"active_async_jobs":0}
+     {"message":"Schema migrations completed successfully","total_migrations":47,"applied_now":47,"already_applied":0,"active_async_jobs":0}
      ```
    - Confirm CloudWatch logs show `seeded_categories: 16` and zero active async jobs.
 5. **Bootstrap `familyledger_app` DSQL Role as `admin`** *(1 statement per transaction; note `account_balance_snapshots` is included in `SELECT, INSERT, UPDATE`)*:
@@ -408,7 +414,7 @@ For a brand-new `dev`, `staging`, or `prod` environment with zero existing resou
    ```
    Verify `SELECT * FROM sys.iam_pg_role_mappings;` and clear `PGPASSWORD`.
 6. **Deploy `familyledger-services-{env}` (`services-template.yaml`)**:
-   - Ensure `family_service`, `accounts_service`, and `ledger_service` are compiled ([§2](#2-cross-compile-all-5-arm64-lambda-binaries-providedal2023)), then deploy `services-template.yaml` (see [Step A4](#step-a4-deploy-familyledger-services-env-all-3-services--24-http-routes)).
+   - Ensure `family_service`, `accounts_service`, `ledger_service`, and `snapshot_worker` are compiled ([§2](#2-cross-compile-all-6-arm64-lambda-binaries-providedal2023)), then deploy `services-template.yaml` (see [Step A4](#step-a4-deploy-familyledger-services-env-all-4-lambdas--24-http-routes--snapshot-worker)).
 7. **Sync All 3 Stack Outputs to `backend/.env.{env}`** (gitignored):
    - Follow [`aws-deployment-and-teardown.md` Step 7](../../architecture/aws-deployment-and-teardown.md#step-7-synchronize-all-3-stack-outputs-to-backendenvenv--smoke-check) to capture `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `API_GATEWAY_URL`, `CLOUDFRONT_URL`, `DSQL_ENDPOINT`, and `EVENT_BUS_NAME`.
 8. **Build & Deploy Frontend Angular SPA (`frontend-web/`)** *(after Phase 2 `Slice U0` aligns `"guest"`)*:
@@ -541,15 +547,24 @@ $snaps = Invoke-FlApi GET "/accounts/$ACC_ID/snapshots" -Token $ALICE_TOKEN -Fam
 
 *(Bash/Zsh users can execute the same sequence with `curl -sS -H "Authorization: Bearer $ALICE_TOKEN" -H "X-Family-Id: $FAMILY_ID" -H "Content-Type: application/json"` against `"$API_URL"`.)*
 
-### 5.3 Verify CloudWatch Logs Across All 3 Services
+### 5.3 Verify CloudWatch Logs & Snapshot Worker (`SQS`, `DLQ`, Scheduler)
 
-Confirm zero `ERROR` entries (verifying `familyledger_app` DSQL connectivity, `BEGIN READ ONLY`, OCC retries, and EventBridge `PutEvents` delivery):
+Confirm zero `ERROR` entries (verifying `familyledger_app` DSQL connectivity, `BEGIN READ ONLY`, OCC retries, EventBridge `PutEvents` delivery, and EMF `HomeHarmony/SnapshotWorker` metrics):
 
 ```bash
 aws logs tail "/aws/lambda/familyledger-family-service-${ENV}"   --since 10m --region "$REGION"
 aws logs tail "/aws/lambda/familyledger-accounts-service-${ENV}" --since 10m --region "$REGION"
 aws logs tail "/aws/lambda/familyledger-ledger-service-${ENV}"   --since 10m --region "$REGION"
+aws logs tail "/aws/lambda/familyledger-snapshot-worker-${ENV}"  --since 10m --region "$REGION"
+
+# Confirm zero messages sitting in the SnapshotRebuildDlq
+DLQ_URL="$(aws cloudformation describe-stacks --stack-name "familyledger-services-${ENV}" --region "$REGION" \
+  --query "Stacks[0].Outputs[?OutputKey=='SnapshotRebuildDlqUrl'].OutputValue" --output text)"
+aws sqs get-queue-attributes --queue-url "$DLQ_URL" --region "$REGION" \
+  --attribute-names ApproximateNumberOfMessages ApproximateNumberOfMessagesNotVisible
 ```
+
+*(Optional manual sweep test `T16`)* Invoke `familyledger-snapshot-worker-${ENV}` with `'{"trigger":"nightly_sweep"}'` and confirm `"AccountsRepaired"` in CloudWatch EMF logs.
 
 ---
 
@@ -563,10 +578,11 @@ aws logs tail "/aws/lambda/familyledger-ledger-service-${ENV}"   --since 10m --r
 | **`404 Not Found` on `PUT /transactions/{id}` instead of `405`** | Deployed older `services-template.yaml` lacking the explicit `PUT /transactions/{id}` event mapping | Confirm `services-template.yaml` maps `PUT /transactions/{id}` to `FamilyLedgerLedgerServiceFunction` and redeploy `services`. |
 | **`migrate_runner` reports `active_async_jobs > 0` or times out** | Aurora DSQL `CREATE INDEX ASYNC` or `ALTER TABLE ASYNC ... VALIDATE CONSTRAINT` job is still running | Re-invoke `familyledger-migrate-{env}` with `'{}'` (idempotent; waits via `CALL sys.wait_for_job`) or inspect `SELECT * FROM sys.jobs;`. |
 | **`500 INTERNAL_ERROR` on `accounts_service` or `ledger_service`** | Missing `familyledger_app` IAM mapping or missing `GRANT` on `public` tables | Verify `SELECT * FROM sys.iam_pg_role_mappings;` and re-run the `GRANT` statements in [§4 Step 5](#4-path-b-fresh-end-to-end-aws-bootstrap-zero-to-sprint-3). |
+| **Non-zero `AccountsRepaired` metric or items in `SnapshotRebuildDlq`** | EventBridge delivery loss or repeated `snapshot_worker` failure (5 SQS receives exceeded) | Inspect `/aws/lambda/familyledger-snapshot-worker-${ENV}` logs for failing record errors, confirm EventBridge rule target permissions, and redrive DLQ after fixing. |
 
 ### Safe Rollback
 
-`familyledger-services-{env}` is completely stateless. Rolling back or deleting `familyledger-services-{env}` removes only API Gateway and the 3 HTTP Lambdas without affecting Cognito, S3, CloudFront, EventBridge, or Aurora DSQL data:
+`familyledger-services-{env}` is stateless (aside from ephemeral SQS retry messages in `SnapshotRebuildQueue`). Rolling back or deleting `familyledger-services-{env}` removes only API Gateway, the 4 Lambdas, the SQS queues, and the EventBridge/Scheduler triggers without affecting Cognito, S3, CloudFront, EventBridge bus, or Aurora DSQL data:
 
 ```bash
 sam delete --stack-name "familyledger-services-${ENV}" --region "$REGION"
