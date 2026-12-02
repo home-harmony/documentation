@@ -94,6 +94,7 @@ CREATE TABLE account_balance_snapshots (
   year_month      CHAR(7)       NOT NULL,  -- 'YYYY-MM', e.g. '2026-03'
   closing_balance NUMERIC(19,4) NOT NULL,
   currency        CHAR(3)       NOT NULL,
+  as_of           TIMESTAMPTZ   NOT NULL,  -- watermark (ADR-0006 rev. 2026-12-02)
   computed_at     TIMESTAMPTZ   NOT NULL DEFAULT now(),
   UNIQUE (account_id, year_month),
   FOREIGN KEY (family_id, account_id) REFERENCES payment_accounts(family_id, id)
@@ -372,7 +373,7 @@ CREATE TABLE exchange_rates (
 
 ---
 
-## 2. Asynchronous Indexes (20 Indexes)
+## 2. Asynchronous Indexes (22 Indexes)
 
 Indexes are created asynchronously via `CREATE INDEX ASYNC` to respect Aurora DSQL rules (explicit `ASC`/`DESC` sort modifiers are omitted because Aurora DSQL index definitions do not support them; the planner uses backward index scans for `ORDER BY ... DESC`):
 
@@ -394,6 +395,11 @@ CREATE INDEX ASYNC idx_tx_family_time ON ledger_transactions (family_id, occurre
 CREATE INDEX ASYNC idx_tx_account_src ON ledger_transactions (source_account_id, occurred_at);
 CREATE INDEX ASYNC idx_tx_account_dst ON ledger_transactions (destination_account_id, occurred_at);
 CREATE INDEX ASYNC idx_tx_amendment_of ON ledger_transactions (family_id, amendment_of_id); -- added in Sprint 3 Slice B0
+CREATE INDEX ASYNC idx_tx_account_src_created ON ledger_transactions (family_id, source_account_id, created_at); -- ADR-0006 watermark reads/sweep
+CREATE INDEX ASYNC idx_tx_account_dst_created ON ledger_transactions (family_id, destination_account_id, created_at); -- ADR-0006 watermark reads/sweep
+-- Optional if PG16 EXPLAIN shows term (c) needs dedicated deleted_at indexes:
+-- CREATE INDEX ASYNC idx_tx_account_src_deleted ON ledger_transactions (family_id, source_account_id, deleted_at);
+-- CREATE INDEX ASYNC idx_tx_account_dst_deleted ON ledger_transactions (family_id, destination_account_id, deleted_at);
 
 -- 5. Debt Loans & Payments
 CREATE INDEX ASYNC idx_loan_kinds_family ON debt_loan_kinds (family_id);

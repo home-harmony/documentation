@@ -18,16 +18,16 @@ An **Architectural Decision Record (ADR)** is a lightweight document capturing a
 | [0003](0003-rust-ddd-clean-architecture.md) | Clean Architecture and Domain-Driven Design in Rust Workspace | **Accepted** | 2026-06-16 |
 | [0004](0004-multi-repo-organization.md) | Multi-Repository Structure under Umbrella Workspace | **Accepted** | 2026-06-16 |
 | [0005](0005-decimal-precision-money.md) | Exact Decimal Precision for Monetary Arithmetic | **Accepted** | 2026-06-16 |
-| [0006](0006-account-balance-snapshot.md) | Separate Account Balance into Snapshot Table | **Accepted** | 2026-08-26 |
+| [0006](0006-account-balance-snapshot.md) | Separate Account Balance into Snapshot Table | **Accepted** | 2026-08-26 (rev. 2026-12-02) |
 | [0007](0007-loan-kind-dictionary.md) | Loan Kind as Extensible Dictionary (System + Family-Defined) | **Accepted** | 2026-08-26 |
 | [0008](0008-loan-payment-child-entity.md) | LoanPayment as Explicit Child Entity of the Loan Aggregate | **Accepted** | 2026-08-26 |
 | [0009](0009-event-driven-loan-payment-ledger.md) | Event-Driven Loan Payment Ledgerization via EventBridge | **Accepted** | 2026-08-26 |
 | [0010](0010-insurance-linked-recurring-payment.md) | Loan-Bound Insurance Modelled as a Linked RecurringPayment | **Accepted** | 2026-08-26 |
 | [0011](0011-multi-family-membership.md) | A User May Belong to Multiple Family Workspaces Simultaneously | **Accepted** | 2026-08-26 |
-| [0012](0012-immutable-ledger-transactions.md) | Ledger Transactions Are Immutable — Corrections Via Reversal Pattern | **Accepted** | 2026-08-26 |
+| [0012](0012-immutable-ledger-transactions.md) | Ledger Transactions Are Immutable — Corrections Via Reversal Pattern | **Accepted** | 2026-08-26 (rev. 2026-12-02) |
 | [0013](0013-budget-owner-approval-flow.md) | Monthly Budget Requires Owner Review and Approval Before Activation | **Accepted** | 2026-08-26 |
 | [0014](0014-credit-card-explicit-loan-link.md) | Credit Card PaymentAccount Explicitly Linked to Loan for Debt Planning | **Accepted** | 2026-08-26 |
-| [0015](0015-multi-currency-live-exchange-rates.md) | Multi-Currency Display with Live Exchange Rates and Dual-Amount Cross-Currency Transfers | **Accepted** | 2026-08-26 |
+| [0015](0015-multi-currency-live-exchange-rates.md) | Multi-Currency Display with Live Exchange Rates and Dual-Amount Cross-Currency Transfers | **Accepted** | 2026-08-26 (rev. 2026-12-02) |
 | [0016](0016-pluggable-exchange-rate-providers.md) | Pluggable ExchangeRateProvider Trait with BNM and ECB Frankfurter Implementations | **Accepted** | 2026-08-26 |
 | [0017](0017-cdc-and-event-publishing-strategies.md) | Change Data Capture (CDC) and Event Publishing Strategies (Kinesis vs. EventBridge Outbox) | **Accepted** | 2026-09-05 |
 | [0018](0018-ai-native-modular-platform-and-sdui.md) | AI-Native Modular Platform Evolution, Tiered Cost Funnel, and Declarative SDUI | **Accepted** | 2026-11-14 |

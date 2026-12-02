@@ -4,6 +4,8 @@
 >
 > Designed for a workstation or CI runner equipped with **AWS CLI v2**, **AWS SAM CLI**, **Docker**, **`sqlx-cli`**, **`cargo-lambda`**, **`zig`**, and authenticated AWS credentials.
 > For full multi-environment architecture, IAM policies, and teardown procedures, see [`aws-deployment-and-teardown.md`](../../architecture/aws-deployment-and-teardown.md).
+>
+> **Pending (Phase 1 review fix, task A6):** the fix plan adds a `snapshot_worker` Lambda (ADR-0006, revised 2026-12-02) with an EventBridge rule for `TransactionRecorded` / `TransactionReversed` / `TransactionDeleted` → Standard SQS queue + DLQ (5s batch window, `ReportBatchItemFailures`), a month-end close schedule (1st of month, 00:10 UTC) and a nightly sweep schedule. Because the application is not currently running, `account_balance_snapshots.as_of` is updated directly in the `CREATE TABLE` DDL (`20260616000005_create_account_balance_snapshots.sql`) alongside new async index migrations for `ledger_transactions`. Deployment steps will be added here when that task is implemented; see [`sprint_3_phase1_review_fix_plan.md`](sprint_3_phase1_review_fix_plan.md) §A6.
 
 ---
 

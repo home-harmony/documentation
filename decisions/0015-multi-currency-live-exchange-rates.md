@@ -1,7 +1,7 @@
 # 0015. Multi-Currency Display with Live Exchange Rates and Dual-Amount Cross-Currency Transfers
 
-* **Status**: Accepted
-* **Date**: 2026-08-26
+* **Status**: Accepted (revised 2026-12-02 — rate history, finding `R9`; originally Accepted 2026-08-26)
+* **Date**: 2026-08-26 (revised 2026-12-02)
 * **Deciders**: Dmitri Astafiev
 
 ## Context and Problem Statement
@@ -39,7 +39,7 @@ $$\text{FXSpread} = \text{source\_in\_home\_curr} - \text{destination\_in\_home\
 
 ### 2. Live Exchange Rates Table (`exchange_rates`)
 
-Only the latest exchange rate per currency pair is stored (no historical timeseries table for MVP):
+Each fetch appends a new row, so rate history is kept per currency pair. Reads use the row with the latest `fetched_at` for the pair (*revised 2026-12-02, review finding `R9`: aligns this ADR with the shipped schema*):
 
 ```sql
 CREATE TABLE exchange_rates (
@@ -48,8 +48,9 @@ CREATE TABLE exchange_rates (
   quote_currency CHAR(3)       NOT NULL,
   rate           NUMERIC(18,8) NOT NULL,  -- 1 quote_currency = rate base_currency
   fetched_at     TIMESTAMPTZ   NOT NULL,
-  UNIQUE (base_currency, quote_currency)
+  UNIQUE (base_currency, quote_currency, fetched_at)
 );
+-- index: (base_currency, quote_currency, fetched_at) for latest-rate lookup
 ```
 
 ### 3. Aggregated Display Conversions
@@ -69,7 +70,7 @@ $$\text{ValueInHomeCurrency} = \text{item.amount} \times \text{exchange\_rate}(\
 ### Negative Consequences / Trade-offs
 
 * Users must transcribe both source and destination numbers when logging a multi-currency transfer.
-* Historical multi-currency reports are projected using the current day's exchange rate rather than historical spot rates.
+* Historical multi-currency reports are projected using the current day's exchange rate rather than historical spot rates (the stored history makes historical spot rates possible later).
 
 ## Compliance & Invariants
 

@@ -1,7 +1,7 @@
 # 0012. Ledger Transactions Are Immutable — Corrections Via Reversal Pattern
 
-* **Status**: Accepted
-* **Date**: 2026-08-26
+* **Status**: Accepted (revised 2026-12-02 — amendment dating & snapshot interaction; originally Accepted 2026-08-26)
+* **Date**: 2026-08-26 (revised 2026-12-02)
 * **Deciders**: Dmitri Astafiev
 
 ## Context and Problem Statement
@@ -38,7 +38,14 @@ To correct an inaccurate transaction:
 2. The domain creates two new linked immutable records in a single atomic OCC unit of work:
    * **Reversal Entry**: An exact accounting negation of the original transaction with `kind = 'reversal'` and `amendment_of_id = original.id`. It swaps `source_account_id` ↔ `destination_account_id` (and, for cross-currency transfers/withdrawals where `destination_amount` is present, also swaps `amount` ↔ `destination_amount` so each leg stays in its account's native currency).
    * **Corrected Entry**: A new transaction (with `TransactionId` UUID v7 ordered strictly after the `Reversal` entry) containing the corrected amounts, categories, or accounts, also setting `amendment_of_id = original.id`.
-3. **Preserving `original.deleted_at = NULL` for Snapshot Balance Integrity (`ADR-0006`)**: Amending an original transaction intentionally keeps `original.deleted_at = NULL` (reserving `deleted_at = now()` strictly for `DELETE /transactions/{id}`). Because `original + Reversal == 0`, same-month balance sums cancel out without double-negation, **and** amending a transaction from a prior closed month naturally applies the net adjustment after that month's `AccountBalanceSnapshot` without rewriting historical snapshots. Default list views (`GET /transactions`) exclude superseded originals (any row referenced by an active `Reversal`'s `amendment_of_id`) and `Reversal` rows unless `?include_audit=true` is requested.
+3. **Dating rule (revised 2026-12-02)**: the **Reversal Entry** takes `occurred_at = original.occurred_at`, so `original + Reversal == 0` within the original business month and monthly reports stay correct. The **Corrected Entry** takes the client-supplied `occurred_at`, which may be in any month. Both rows record the time of the amendment in `created_at`.
+4. **Preserving `original.deleted_at = NULL`**: amending keeps `original.deleted_at = NULL` (reserving `deleted_at = now()` strictly for `DELETE /transactions/{id}`). Because `original + Reversal == 0` in the same month, balance sums cancel without double-negation. Default list views (`GET /transactions`) exclude superseded originals (any row referenced by an active `Reversal`'s `amendment_of_id`) and `Reversal` rows unless `?include_audit=true` is requested.
+5. **Interaction with balance snapshots ([ADR-0006](0006-account-balance-snapshot.md))**: writes, amendments and soft-deletes are allowed in any month, including months that already have an `AccountBalanceSnapshot`. `current_balance` stays exact immediately through ADR-0006's watermark formula. The affected snapshots are rebuilt asynchronously by `snapshot_worker`, triggered by `TransactionRecorded` / `TransactionReversed` / `TransactionDeleted`. There are no closed periods.
+
+### Deletion Workflow (`DELETE /transactions/{id}`)
+
+* Soft-delete only: `deleted_at = now()`, set at most once (`UPDATE … WHERE deleted_at IS NULL`). A repeated DELETE returns `410 TRANSACTION_DELETED` and changes nothing.
+* A caller without `RecordAnyTransaction` may amend or delete only a transaction they recorded **and** whose touched accounts they all own.
 
 ### Schema Support in `ledger_transactions`
 
@@ -71,4 +78,5 @@ ALTER TABLE ledger_transactions
 
 * `PUT /transactions/{id}` **is strictly prohibited** and must return `405 Method Not Allowed`.
 * `DELETE /transactions/{id}` **must only perform soft-delete** (`deleted_at = now()`) and must emit a `TransactionDeleted` domain event that triggers balance recalculation.
-* Amending a transaction **must** generate a `reversal` kind record with `amendment_of_id` populated.
+* Amending a transaction **must** generate a `reversal` kind record with `amendment_of_id` populated and `occurred_at == original.occurred_at`.
+* `created_at` and `deleted_at` **must** be set inside the committing OCC attempt and never changed afterwards, except `deleted_at` being set once (ADR-0006 W1/W2).
