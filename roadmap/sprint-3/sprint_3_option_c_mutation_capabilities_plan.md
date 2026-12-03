@@ -1,9 +1,9 @@
 # FamilyLedger — Sprint 3: Server-Computed Transaction Capabilities (Option C)
 
-> **Status:** `Draft — awaiting human review` (2026-12-02). Nothing implemented; no spec rules added yet.
+> **Status:** `Approved` by the human owner (2026-12-02) and implemented together with B1 (2026-12-03). See §7 for decisions and delivery status.
 > **Scope:** `backend/` (`domain`, `infrastructure`, `lambdas/ledger_service`), `documentation/architecture/api-design.md`, `backend/specs/domain/ledger-immutability.md`, and the matching `frontend-web/` clean-up.
 > **Source:** Sprint 3 UI code review (2026-12-02), findings 5 and 6. Option A (client-side ownership check with `GET /accounts?include_deleted=true`) is already shipped in `frontend-web` commit `57d20de`; this plan is the follow-up the user chose ("A now, C later").
-> **Blocked by:** fix plan `sprint_3_phase1_review_fix_plan.md` §B1 (`LD-21` own-account check) for Slice C2 only. Slice C1 has no blockers.
+> **Dependency:** fix plan `sprint_3_phase1_review_fix_plan.md` §B1 (`LD-21` own-account check) was implemented in the same change, before C2.
 
 ---
 
@@ -169,3 +169,25 @@ C1 can ship before B1. C2 must not ship before B1, otherwise the server would ad
 - **Q2 — `LoanPayment` rows.** The domain guard does not block amending/deleting an original `LoanPayment` (only the *corrected* kind may not be `LoanPayment`), but the frontend hides both actions. Should `LD-25` set `can_amend`/`can_delete` to `false` for `LoanPayment` (and should `guard_mutable_target` then reject it too, keeping `LD-26` true)? Needs a decision with the loans bounded context (schedule/principal consistency).
 - **Q3 — Corrected entry deleted.** If the `Corrected` row of an amendment is soft-deleted while its `Reversal` stays, the original is still "amended" (the active `Reversal` matches `EXISTS_ACTIVE_AMENDMENT_SQL`). Confirm that is intended, because it means the original can never be re-amended and the money effect is "reversed, nothing recorded".
 - **Q4 — Spec home for API behaviour.** Keep API checks as untagged handler tests, or register a ledger API spec prefix (e.g. `LA`) under `backend/specs/api/` for `GET /transactions` capability flags?
+
+---
+
+## 7. Decisions & delivery (2026-12-03)
+
+**Answers:** Q1 → (a) list-only `TransactionListItem`. Q2 → block `LoanPayment` in both the flags and `guard_mutable_target`, as new rule `LD-27` (`422 CANNOT_MUTATE_LOAN_PAYMENT`). Q3 → keep the semantics; documented in the spec vocabulary (`is_already_amended`). Q4 → untagged handler tests. `LD-25`, `LD-26`, `LD-27` were added as `Approved` (origin `human`).
+
+**Design deviations from §2:**
+- The port carries `ListedTransaction { transaction, state: MutationTargetState { is_already_amended, touched_accounts } }`; amend/soft-delete callbacks receive the same `&MutationTargetState`, so list and mutation paths share one shape.
+- `capabilities_for` takes `&[AccountAccess]` (not `&[&AccountAccess]`). `can_amend == can_delete` today, because the only amend-only precondition (Q2) became a shared guard.
+- The list handler still truncates the `limit + 1` sentinel row before FX enrichment.
+
+**Delivered:**
+
+| Area | Item | Status |
+| :--- | :--- | :--- |
+| Domain | B1 `LD-21` own-account check (fail-closed, deleted own accounts count), `LD-27` guard, `capabilities_for` | Done |
+| Domain tests | Existing LD-13…17 tests pass the original's real accounts; blind tests `ld_21_*`, `ld_25_*`, `ld_26_*`, `ld_27_*` | See PR summary |
+| Infrastructure | `list_keyset` projects `is_amended` + both legs' accounts (no `deleted_at` filter); amend/soft-delete load the original's accounts under lock | Done; PG tests added, need Docker to run |
+| Handler | `TransactionListItem`; capabilities from verified `AuthClaims`; `CANNOT_MUTATE_LOAN_PAYMENT` → 422 | Done; handler tests added |
+| Docs | `api-design.md`, `ubiquitous-language.md`, spec vocabulary | Done |
+| Frontend | Flags drive Amend/Delete separately and the superseded badge; `canMutateTransaction`, `collectSupersededTransactionIds`, `accountOwnerById` removed; `errors.CANNOT_MUTATE_LOAN_PAYMENT` (EN/RU) | Done |
