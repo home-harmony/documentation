@@ -2,7 +2,9 @@
 
 > **Scope**: Authoritative product-wide runbook for bootstrapping, operating, scaling across environments (`dev`, `staging`, `prod`), upgrading, recreating, and completely tearing down all FamilyLedger AWS infrastructure under the **Option B2 (3-Stack 1-Way DAG)** architecture (`services` $\rightarrow$ `core` & `data`). Every component operates at **`$0.00` idle cost**.
 >
-> Upgrading an existing **Sprint 2** environment to **Sprint 3** (or running Sprint 3 workstation verification & smoke tests)? Use the curated runbook: [`sprint-3/aws-deployment-guide.md`](../roadmap/sprint-3/aws-deployment-guide.md). *(Historical Sprint 1 $\rightarrow$ Sprint 2 guide: [`sprint-2/aws-deployment-guide.md`](../roadmap/sprint-2/aws-deployment-guide.md).)*
+> New here? Read the [Deployment Hub](./README.md) first for a one-page overview and a "which runbook do I need?" table.
+>
+> Upgrading an environment created before Sprint 3? See [§4.4](#44-upgrading-an-existing-sprint-2-environment-to-sprint-3). Verifying a live deployment? See [`smoke-tests.md`](./smoke-tests.md).
 
 ---
 
@@ -96,13 +98,30 @@ flowchart TD
 
 ### 2.1 Local Toolchain (Backend & Frontend)
 
-**PowerShell / Cross-Platform Prerequisites:**
+**Shell & OS conventions (Windows, macOS, Linux):**
+
+- Command listings in this runbook are written for **PowerShell 7+ (`pwsh`)**, which runs identically on Windows, macOS and Linux (install: `winget install Microsoft.PowerShell`, `brew install powershell`, or the [Linux packages](https://learn.microsoft.com/powershell/scripting/install/installing-powershell)). Paths use forward slashes (`/`), which PowerShell accepts on every OS.
+- **Bash / Zsh users:** every runbook step also has a collapsible **Bash / Zsh** block (or a `bash` block right after the PowerShell one) — use whichever you prefer. The commands translate mechanically:
+
+  | PowerShell | Bash / Zsh |
+  | :--- | :--- |
+  | `$ENV = "dev"` | `export ENV="dev"` |
+  | `$X = (aws ... --output text)` | `X=$(aws ... --output text)` |
+  | `` ` `` at end of line (continuation) | `\` at end of line |
+  | `Set-Location $DIR` | `cd "$DIR"` |
+  | `Get-Content f` / `Remove-Item f -Force` | `cat f` / `rm -f f` |
+  | `$env:PGPASSWORD = "..."` / `Remove-Item Env:\PGPASSWORD` | `export PGPASSWORD="..."` / `unset PGPASSWORD` |
+  | `Join-Path $A "b"` | `"$A/b"` |
+
+- The three repositories are assumed to be cloned **side by side** (`backend/`, `documentation/`, `frontend-web/` — [ADR-0004](../decisions/0004-multi-repo-organization.md)); the guide derives all paths from your current directory and never hardcodes absolute paths.
+
+**Prerequisite check:**
 
 ```powershell
 aws --version          # AWS CLI v2
 sam --version          # AWS SAM CLI
 cargo --version        # Rust toolchain
-cargo lambda --version # cargo-lambda >= 1.9.2 (install/update: scoop update cargo-lambda zig)
+cargo lambda --version # cargo-lambda >= 1.9.2 (install/update: Windows `scoop update cargo-lambda zig`; macOS `brew upgrade cargo-lambda zig`; Linux `pip3 install cargo-lambda` + zig from ziglang.org)
 zig version            # zig >= 0.17.1 (ARM64 Linux musl cross-compiler)
 node --version         # Node.js >= 22 (for frontend-web Angular SPA)
 pnpm --version         # pnpm >= 12 (for frontend-web Angular SPA)
@@ -218,13 +237,28 @@ When pulling changes onto a workstation or CI runner that has **Docker**, **AWS 
 Execute Steps 1–8 in order when provisioning a brand-new AWS environment (`dev`, `staging`, or `prod`). Commands use PowerShell variables so any environment stays self-contained:
 
 ```powershell
-# Run from your backend/ directory (e.g. ...\home-harmony\backend)
+# Run from the root of your local clone of the backend/ repository
 $BACKEND_DIR = (Get-Location).Path
-$SAM_DIR = Join-Path $BACKEND_DIR "infrastructure\sam"
+$SAM_DIR = Join-Path $BACKEND_DIR "infrastructure/sam"
 $REGION = "us-east-1"
 $ENV = "dev"   # or "staging" / "prod"
 $ACCOUNT_ID = (aws sts get-caller-identity --query Account --output text)
 ```
+
+<details>
+<summary><strong>Bash / Zsh</strong></summary>
+
+```bash
+# Run from the root of your local clone of the backend/ repository
+export BACKEND_DIR="$(pwd)"
+export SAM_DIR="$BACKEND_DIR/infrastructure/sam"
+export FRONTEND_DIR="$(cd "$BACKEND_DIR/.." && pwd)/frontend-web"   # sibling clone (ADR-0004)
+export REGION="us-east-1"
+export ENV="dev"   # or "staging" / "prod"
+export ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
+```
+
+</details>
 
 ### Step 1: Provision the Amazon Aurora DSQL Cluster
 
@@ -244,6 +278,23 @@ $DSQL_ID = "<YOUR_DSQL_CLUSTER_ID>"
 $DSQL_ENDPOINT = "$DSQL_ID.dsql.$REGION.on.aws"
 aws dsql get-cluster --identifier $DSQL_ID --region $REGION
 ```
+
+<details>
+<summary><strong>Bash / Zsh</strong></summary>
+
+```bash
+aws dsql list-clusters --region "$REGION"
+
+# Create a new cluster if none exists for this environment:
+aws dsql create-cluster --region "$REGION" --tags Environment="$ENV",Project=FamilyLedger
+
+# Use the returned "identifier"; wait until "status" is "ACTIVE"
+export DSQL_ID="<YOUR_DSQL_CLUSTER_ID>"
+export DSQL_ENDPOINT="$DSQL_ID.dsql.$REGION.on.aws"
+aws dsql get-cluster --identifier "$DSQL_ID" --region "$REGION"
+```
+
+</details>
 
 > [!TIP]
 > For `dev`, record the cluster JSON in `backend/.aws-resources.md` (gitignored if kept local) and update `DsqlClusterIdentifier` in `backend/infrastructure/sam/samconfig-data.toml` and `samconfig-services.toml`.
@@ -273,6 +324,26 @@ sam deploy `
   --parameter-overrides "Environment=$ENV CognitoCallbackUrl=http://localhost:4200/auth/callback CognitoLogoutUrl=http://localhost:4200/auth/logout"
 ```
 
+<details>
+<summary><strong>Bash / Zsh</strong></summary>
+
+```bash
+cd "$BACKEND_DIR"
+cargo lambda build --release --arm64 --package cognito_pre_signup
+
+cd "$SAM_DIR"
+sam validate -t template.yaml --lint
+
+sam deploy \
+  --template-file template.yaml \
+  --config-file samconfig.toml \
+  --stack-name "familyledger-core-$ENV" \
+  --s3-prefix "familyledger-core-$ENV" \
+  --parameter-overrides "Environment=$ENV CognitoCallbackUrl=http://localhost:4200/auth/callback CognitoLogoutUrl=http://localhost:4200/auth/logout"
+```
+
+</details>
+
 ---
 
 ### Step 3: Build `migrate_runner` (ARM64) & Deploy the Data Stack (`familyledger-data-{env}`)
@@ -295,6 +366,27 @@ sam deploy `
   --parameter-overrides "Environment=$ENV DsqlClusterIdentifier=$DSQL_ID"
 ```
 
+<details>
+<summary><strong>Bash / Zsh</strong></summary>
+
+```bash
+cd "$BACKEND_DIR"
+cargo lambda build --release --arm64 --package migrate_runner
+
+cd "$SAM_DIR"
+sam validate -t data-stream-template.yaml --lint
+
+sam deploy \
+  --template-file data-stream-template.yaml \
+  --config-file samconfig-data.toml \
+  --stack-name "familyledger-data-$ENV" \
+  --s3-prefix "familyledger-data-$ENV" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides "Environment=$ENV DsqlClusterIdentifier=$DSQL_ID"
+```
+
+</details>
+
 ---
 
 ### Step 4: Invoke `migrate_runner` & Verify Schema on Aurora DSQL
@@ -309,15 +401,34 @@ aws lambda invoke `
   --log-type Tail `
   --cli-binary-format raw-in-base64-out `
   --payload '{}' `
-  target\migrate-response.json
+  target/migrate-response.json
 
-Get-Content target\migrate-response.json
+Get-Content target/migrate-response.json
 # Expected on fresh cluster (Sprint 3):
 # {"message":"Schema migrations completed successfully","total_migrations":43,"applied_now":43,"already_applied":0,"active_async_jobs":0}
 # CloudWatch structured logs also report normalized_roles and seeded_categories: 16 (global system categories).
 
-Remove-Item target\migrate-response.json -Force
+Remove-Item target/migrate-response.json -Force
 ```
+
+<details>
+<summary><strong>Bash / Zsh</strong></summary>
+
+```bash
+cd "$BACKEND_DIR"
+aws lambda invoke \
+  --function-name "familyledger-migrate-$ENV" \
+  --region "$REGION" \
+  --log-type Tail \
+  --cli-binary-format raw-in-base64-out \
+  --payload '{}' \
+  target/migrate-response.json
+
+cat target/migrate-response.json   # same expected output as above
+rm -f target/migrate-response.json
+```
+
+</details>
 
 ---
 
@@ -335,6 +446,24 @@ $SERVICE_ROLE_ARN
 # Connect via native psql (or use Docker: docker run --rm -it -e PGPASSWORD=$env:PGPASSWORD -e PGSSLMODE=require postgres:16-alpine psql --host $DSQL_ENDPOINT --username admin --dbname postgres)
 psql --host $DSQL_ENDPOINT --username admin --dbname postgres
 ```
+
+<details>
+<summary><strong>Bash / Zsh</strong></summary>
+
+```bash
+SERVICE_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/familyledger-service-role-${ENV}"
+export PGPASSWORD="$(aws dsql generate-db-connect-admin-auth-token --region "$REGION" --hostname "$DSQL_ENDPOINT" --expires-in 3600)"
+export PGSSLMODE=require
+
+echo "$SERVICE_ROLE_ARN"
+
+# Native psql:
+psql --host "$DSQL_ENDPOINT" --username admin --dbname postgres
+# ...or Docker:
+# docker run --rm -it -e PGPASSWORD -e PGSSLMODE postgres:16-alpine psql --host "$DSQL_ENDPOINT" --username admin --dbname postgres
+```
+
+</details>
 
 Execute **each SQL statement individually** (1 DDL/auth statement per transaction in autocommit mode — replace `<SERVICE_ROLE_ARN>` with the ARN printed above):
 
@@ -383,7 +512,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES
 ```
 
 > [!NOTE]
-> **Upgrading from Sprint 2?** Existing environments bootstrapped under Sprint 2 must run the one-time statement `GRANT UPDATE ON TABLE account_balance_snapshots TO familyledger_app;` as `admin` before deploying Sprint 3 `accounts_service` (see [`sprint-3/aws-deployment-guide.md` Step A3](../roadmap/sprint-3/aws-deployment-guide.md#step-a3-critical-one-time-aurora-dsql-grant-upgrade)).
+> **Upgrading from Sprint 2?** Existing environments must run the one-time statement `GRANT UPDATE ON TABLE account_balance_snapshots TO familyledger_app;` as `admin` before deploying `accounts_service` (see [§4.4](#44-upgrading-an-existing-sprint-2-environment-to-sprint-3)).
 
 Verify the IAM mapping and clear the ephemeral password:
 
@@ -393,6 +522,9 @@ SELECT * FROM sys.iam_pg_role_mappings;
 ```
 ```powershell
 Remove-Item Env:\PGPASSWORD
+```
+```bash
+unset PGPASSWORD   # Bash / Zsh
 ```
 
 ---
@@ -418,6 +550,28 @@ sam deploy `
   --s3-prefix "familyledger-services-$ENV" `
   --parameter-overrides "Environment=$ENV DsqlClusterIdentifier=$DSQL_ID CoreStackName=familyledger-core-$ENV DataStackName=familyledger-data-$ENV"
 ```
+
+<details>
+<summary><strong>Bash / Zsh</strong></summary>
+
+```bash
+cd "$BACKEND_DIR"
+cargo lambda build --release --arm64 --package family_service
+cargo lambda build --release --arm64 --package accounts_service
+cargo lambda build --release --arm64 --package ledger_service
+
+cd "$SAM_DIR"
+sam validate -t services-template.yaml --lint
+
+sam deploy \
+  --template-file services-template.yaml \
+  --config-file samconfig-services.toml \
+  --stack-name "familyledger-services-$ENV" \
+  --s3-prefix "familyledger-services-$ENV" \
+  --parameter-overrides "Environment=$ENV DsqlClusterIdentifier=$DSQL_ID CoreStackName=familyledger-core-$ENV DataStackName=familyledger-data-$ENV"
+```
+
+</details>
 
 ---
 
@@ -454,6 +608,45 @@ aws events describe-event-bus --name $EVENT_BUS_NAME --region $REGION
 try { Invoke-WebRequest "$API_URL/profile/families" | Out-Null } catch { [int]$_.Exception.Response.StatusCode }
 ```
 
+<details>
+<summary><strong>Bash / Zsh</strong></summary>
+
+```bash
+cfn_output() {  # usage: cfn_output <stack> <OutputKey>
+  aws cloudformation describe-stacks --stack-name "$1" --region "$REGION" \
+    --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue" --output text
+}
+export USER_POOL_ID="$(cfn_output "familyledger-core-$ENV" CognitoUserPoolId)"
+export CLIENT_ID="$(cfn_output "familyledger-core-$ENV" CognitoWebAppClientId)"
+export CLOUDFRONT_URL="$(cfn_output "familyledger-core-$ENV" CloudFrontUrl)"
+export API_URL="$(cfn_output "familyledger-services-$ENV" ApiGatewayUrl)"
+export EVENT_BUS_NAME="$(cfn_output "familyledger-data-$ENV" EventBusName)"
+
+cat > "$BACKEND_DIR/.env.$ENV" <<EOF
+AWS_REGION=$REGION
+ENVIRONMENT=$ENV
+
+COGNITO_USER_POOL_ID=$USER_POOL_ID
+COGNITO_CLIENT_ID=$CLIENT_ID
+COGNITO_ISSUER=https://cognito-idp.$REGION.amazonaws.com/$USER_POOL_ID
+
+API_GATEWAY_URL=$API_URL
+CLOUDFRONT_URL=$CLOUDFRONT_URL
+
+DSQL_CLUSTER_ID=$DSQL_ID
+DSQL_ENDPOINT=$DSQL_ENDPOINT
+DATABASE_URL=postgres://admin@${DSQL_ENDPOINT}:5432/postgres?sslmode=require
+
+EVENT_BUS_NAME=$EVENT_BUS_NAME
+EOF
+
+# Verify EventBridge bus & API Gateway JWT authorizer (expect 401 without Authorization header)
+aws events describe-event-bus --name "$EVENT_BUS_NAME" --region "$REGION"
+curl -s -o /dev/null -w "%{http_code}\n" "$API_URL/profile/families"
+```
+
+</details>
+
 ---
 
 ### Step 8: Build & Deploy Frontend Angular SPA (`frontend-web/`) to S3 + CloudFront
@@ -483,7 +676,7 @@ export const environment: AppConfig = {
   callbackUrl: '$CLOUDFRONT_URL/auth/callback',
   logoutUrl: '$CLOUDFRONT_URL/auth/logout',
 };
-"@ | Set-Content -Path "src\environments\environment.prod.ts" -Encoding utf8
+"@ | Set-Content -Path "src/environments/environment.prod.ts" -Encoding utf8
 
 # 2. Install, verify lint/tests, and build production bundle (dist/family-ledger-web/browser)
 pnpm install --frozen-lockfile
@@ -492,26 +685,75 @@ pnpm test
 pnpm build
 
 # 3. Upload hashed static assets with 1-year immutable cache control
-aws s3 sync "dist\family-ledger-web\browser" "s3://$SPA_BUCKET" `
+aws s3 sync "dist/family-ledger-web/browser" "s3://$SPA_BUCKET" `
   --region $REGION `
   --delete `
   --exclude "index.html" `
   --cache-control "public,max-age=31536000,immutable"
 
 # 4. Upload index.html with no-cache so edge clients always pick up new hashed bundles
-aws s3 cp "dist\family-ledger-web\browser\index.html" "s3://$SPA_BUCKET/index.html" `
+aws s3 cp "dist/family-ledger-web/browser/index.html" "s3://$SPA_BUCKET/index.html" `
   --region $REGION `
   --content-type "text/html; charset=utf-8" `
   --cache-control "no-cache,no-store,must-revalidate"
 
 # 5. Invalidate CloudFront edge distribution & restore placeholder env file in git working tree
 aws cloudfront create-invalidation --distribution-id $DIST_ID --paths "/*"
-git checkout -- src\environments\environment.prod.ts
+git checkout -- src/environments/environment.prod.ts
 ```
+
+<details>
+<summary><strong>Bash / Zsh</strong></summary>
+
+```bash
+export COGNITO_DOMAIN="https://familyledger-${ENV}-${ACCOUNT_ID}.auth.${REGION}.amazoncognito.com"
+export SPA_BUCKET="familyledger-spa-${ENV}-${ACCOUNT_ID}"
+export DIST_ID="$(aws cloudformation list-stack-resources --stack-name "familyledger-core-$ENV" --region "$REGION" --query "StackResourceSummaries[?LogicalResourceId=='FamilyLedgerCdn'].PhysicalResourceId" --output text)"
+
+# 1. Generate production environment config (from Step 7 outputs)
+cd "$FRONTEND_DIR"
+cat > src/environments/environment.prod.ts <<EOF
+import type { AppConfig } from '../app/core/config/app-config';
+
+export const environment: AppConfig = {
+  production: true,
+  apiUrl: '${API_URL%/}',
+  cognitoDomain: '$COGNITO_DOMAIN',
+  cognitoClientId: '$CLIENT_ID',
+  callbackUrl: '$CLOUDFRONT_URL/auth/callback',
+  logoutUrl: '$CLOUDFRONT_URL/auth/logout',
+};
+EOF
+
+# 2. Install, verify lint/tests, and build the production bundle
+pnpm install --frozen-lockfile
+pnpm lint
+pnpm test
+pnpm build
+
+# 3. Upload hashed static assets with 1-year immutable cache control
+aws s3 sync "dist/family-ledger-web/browser" "s3://$SPA_BUCKET" \
+  --region "$REGION" \
+  --delete \
+  --exclude "index.html" \
+  --cache-control "public,max-age=31536000,immutable"
+
+# 4. Upload index.html with no-cache so edge clients always pick up new hashed bundles
+aws s3 cp "dist/family-ledger-web/browser/index.html" "s3://$SPA_BUCKET/index.html" \
+  --region "$REGION" \
+  --content-type "text/html; charset=utf-8" \
+  --cache-control "no-cache,no-store,must-revalidate"
+
+# 5. Invalidate CloudFront & restore the placeholder env file in the git working tree
+aws cloudfront create-invalidation --distribution-id "$DIST_ID" --paths "/*"
+git checkout -- src/environments/environment.prod.ts
+```
+
+</details>
 
 Verify `$CLOUDFRONT_URL` in a browser: check DevTools Console for **zero CSP violations** against `FamilyLedgerSecurityHeadersPolicy` (`script-src 'self'`, `style-src 'self' 'unsafe-inline'`, `connect-src` allowing API Gateway & Cognito), verify deep-link reload on routes like `/workspace/members` and `/join`, and complete a login + workspace smoke check.
 
-*(For Sprint 2 `dev` step-by-step details including dual `localhost:4200` + CloudFront Cognito callbacks, see [`sprint-2/aws-deployment-guide.md` §8](../roadmap/sprint-2/aws-deployment-guide.md#8-step-8-sprint-2-angular-web-spa-frontend-web-deployment--live-verification).)*
+*(To run the SPA locally against a live `dev` backend, and for the browser checklist, see [`smoke-tests.md`](./smoke-tests.md#3-browser-checklist-and-running-the-spa-locally).)*
 
 ---
 
@@ -539,6 +781,26 @@ sam validate -t services-template.yaml --lint
 sam deploy --template-file services-template.yaml --config-file samconfig-services.toml --stack-name "familyledger-services-$ENV"
 ```
 
+<details>
+<summary><strong>Bash / Zsh</strong></summary>
+
+```bash
+cd "$BACKEND_DIR"
+export SQLX_OFFLINE=true
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+cargo lambda build --release --arm64 --package family_service
+cargo lambda build --release --arm64 --package accounts_service
+cargo lambda build --release --arm64 --package ledger_service
+
+cd "$SAM_DIR"
+sam validate -t services-template.yaml --lint
+sam deploy --template-file services-template.yaml --config-file samconfig-services.toml --stack-name "familyledger-services-$ENV"
+```
+
+</details>
+
 ### 4.1B Routine Frontend SPA Deployments (`frontend-web/`)
 
 Whenever Angular SPA code in `frontend-web/` changes without requiring Cognito or API Gateway changes, deploy directly to S3 + CloudFront (leaving `core`, `data`, and `services` untouched):
@@ -551,7 +813,7 @@ Whenever Angular SPA code in `frontend-web/` changes without requiring Cognito o
 
 Because `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES TO familyledger_app;` is configured during bootstrap, newly created `public` tables automatically grant access to runtime services:
 
-1. Create 1-DDL-per-file SQL migrations in `backend/migrations/` (see [`aurora-dsql.md`](./aurora-dsql.md)).
+1. Create 1-DDL-per-file SQL migrations in `backend/migrations/` (see [`aurora-dsql.md`](../architecture/aurora-dsql.md)).
 2. Refresh offline SQLx metadata against Docker PG16 (`cargo sqlx prepare --workspace -- --all-targets`).
 3. Rebuild `migrate_runner`, deploy `familyledger-data-{env}`, and invoke `familyledger-migrate-{env}` (Steps 3–4 of Section 3).
 
@@ -564,10 +826,20 @@ As remaining bounded contexts and clients ship across Sprints 4–7 (`accounts_s
 3. **AI-Native / SDUI Capabilities (Sprint 6+, `ADR-0018`)**: Add least-privilege `bedrock:InvokeModel` IAM statements on the dedicated AI assistant Lambda role and verify CSP `connect-src` in `template.yaml` covers any streaming endpoint introduced.
 4. **Custom Production Domain & Flutter Mobile OAuth Callbacks (`prod`)**: For a custom web domain (`app.<domain>`), attach an ACM certificate in `us-east-1` (`Aliases` + `ViewerCertificate`) to `FamilyLedgerCdn`, point Route 53 Alias records to CloudFront, and update `CognitoCallbackUrl`/`CognitoLogoutUrl` (and append Flutter Android custom scheme callbacks to `FamilyLedgerWebAppClient` or a dedicated mobile app client when mobile ships).
 
-### 4.4 Sprint Upgrade Runbooks
+### 4.4 Upgrading an Existing Sprint 2 Environment to Sprint 3
 
-- **Upgrading Sprint 2 $\rightarrow$ Sprint 3**: Follow the curated Sprint 3 runbook (covers `36` $\rightarrow$ `43` migrations, `'other'` $\rightarrow$ `'guest'` normalization, `16` system categories, mandatory `GRANT UPDATE ON TABLE account_balance_snapshots TO familyledger_app;`, deploying `accounts_service` + `ledger_service`, and live CLI smoke tests): [`sprint-3/aws-deployment-guide.md`](../roadmap/sprint-3/aws-deployment-guide.md).
-- **Upgrading Sprint 1 $\rightarrow$ Sprint 2**: Follow the historical Sprint 2 upgrade runbook: [`sprint-2/aws-deployment-guide.md`](../roadmap/sprint-2/aws-deployment-guide.md).
+Environments bootstrapped before Sprint 3 (36 migrations, only `family_service`) need these changes: 43 migrations (`'other'` → `'guest'` role normalization, 16 seeded system categories), one extra database privilege, and two new Lambdas (`accounts_service`, `ledger_service`). `core` is unchanged. Run, in this order:
+
+1. **Deploy `data`** with the new `migrate_runner` — [Step 3](#step-3-build-migrate_runner-arm64--deploy-the-data-stack-familyledger-data-env).
+2. **Invoke the migration Lambda** — [Step 4](#step-4-invoke-migrate_runner--verify-schema-on-aurora-dsql). Expect `"total_migrations":43,"applied_now":7,"already_applied":36,"active_async_jobs":0`.
+3. **Grant the new privilege** (once, as `admin`; connect as in [Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-role-familyledger_app)). `account_balance_snapshots` is written with `INSERT … ON CONFLICT DO UPDATE`, which requires `UPDATE`:
+   ```sql
+   GRANT UPDATE ON TABLE account_balance_snapshots TO familyledger_app;
+   ```
+   Skipping this makes `accounts_service` fail with `42501 permission denied for table account_balance_snapshots`.
+4. **Deploy `services`** — [Step 6](#step-6-build-service-lambdas-arm64--deploy-the-services-stack-familyledger-services-env).
+5. **Deploy the SPA** from the matching `frontend-web/` revision — [Step 8](#step-8-build--deploy-frontend-angular-spa-frontend-web-to-s3--cloudfront). Old SPA builds that still send the role `"other"` get `400 INVALID_JSON` after step 4.
+6. **Verify** with [`smoke-tests.md`](./smoke-tests.md).
 
 ### 4.5 Clean 3-Stack Recreation (Preserving Existing Aurora DSQL Cluster)
 
@@ -596,6 +868,31 @@ sam deploy --template-file data-stream-template.yaml --config-file samconfig-dat
 sam deploy --template-file services-template.yaml    --config-file samconfig-services.toml --stack-name "familyledger-services-$ENV" --parameter-overrides "Environment=$ENV DsqlClusterIdentifier=$DSQL_ID CoreStackName=familyledger-core-$ENV DataStackName=familyledger-data-$ENV" --no-confirm-changeset
 ```
 
+<details>
+<summary><strong>Bash / Zsh</strong></summary>
+
+```bash
+# 1. Delete stacks in reverse dependency order (services -> data -> core)
+sam delete --stack-name "familyledger-services-$ENV" --region "$REGION" --no-prompts
+sam delete --stack-name "familyledger-data-$ENV"     --region "$REGION" --no-prompts
+# (Empty the S3 SPA bucket first if non-empty — see §5.2)
+sam delete --stack-name "familyledger-core-$ENV"     --region "$REGION" --no-prompts
+
+# 2. Rebuild all 5 ARM64 Lambdas
+cd "$BACKEND_DIR"
+for pkg in cognito_pre_signup migrate_runner family_service accounts_service ledger_service; do
+  cargo lambda build --release --arm64 --package "$pkg"
+done
+
+# 3. Redeploy in forward DAG order (core -> data -> migrate -> services)
+cd "$SAM_DIR"
+sam deploy --template-file template.yaml             --config-file samconfig.toml          --stack-name "familyledger-core-$ENV"     --no-confirm-changeset
+sam deploy --template-file data-stream-template.yaml --config-file samconfig-data.toml     --stack-name "familyledger-data-$ENV"     --capabilities CAPABILITY_NAMED_IAM --parameter-overrides "Environment=$ENV DsqlClusterIdentifier=$DSQL_ID" --no-confirm-changeset
+sam deploy --template-file services-template.yaml    --config-file samconfig-services.toml --stack-name "familyledger-services-$ENV" --parameter-overrides "Environment=$ENV DsqlClusterIdentifier=$DSQL_ID CoreStackName=familyledger-core-$ENV DataStackName=familyledger-data-$ENV" --no-confirm-changeset
+```
+
+</details>
+
 After recreation, re-run Step 7 (`backend/.env.{env}` sync — `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `API_GATEWAY_URL`, and `CLOUDFRONT_URL` will have fresh IDs) and confirm `SELECT * FROM sys.iam_pg_role_mappings;` still maps `arn:aws:iam::<ACCOUNT_ID>:role/familyledger-service-role-<env>` to `familyledger_app`.
 
 ### 4.6 Observability & Common Pitfalls
@@ -608,6 +905,17 @@ After recreation, re-run Step 7 (`backend/.env.{env}` sync — `COGNITO_USER_POO
 - **Cognito JWT Validation**: API Gateway's `CognitoJwtAuthorizer` checks `aud = CognitoWebAppClientId`, so HTTP clients must present Cognito **`IdToken`** (not `AccessToken`).
 - **API Gateway Stage Prefix**: `lambda_http` passes `/{env}/...` paths to Axum; all HTTP Lambdas strip the leading stage segment via `api::auth::strip_apigw_stage_prefix`.
 - **Cross-Stack Exports**: Never delete or rename an exported output in `core` or `data` while `services` imports it; update or delete `services` first.
+
+| Symptom | Likely cause | Fix |
+| :--- | :--- | :--- |
+| `42501 permission denied for table account_balance_snapshots` | Missing `UPDATE` grant (see [§4.4](#44-upgrading-an-existing-sprint-2-environment-to-sprint-3)) | Run `GRANT UPDATE ON TABLE account_balance_snapshots TO familyledger_app;` as `admin` |
+| `400 INVALID_JSON` when inviting or changing a role to `"other"` | Client still sends the pre-Sprint 3 role name | Send `"guest"`; deploy the current SPA |
+| `401 Unauthorized` before the Lambda runs | Sent a Cognito `AccessToken`, or `API_URL` is stale | Send the `IdToken` (`email_verified = true`); refresh `API_URL` from the `services` stack outputs |
+| `404` instead of `405` on `PUT /transactions/{id}` | Older `services-template.yaml` without the explicit route | Redeploy `services` from the current template |
+| `migrate_runner` reports `active_async_jobs > 0` or times out | An async index/constraint job is still running | Re-invoke `familyledger-migrate-{env}` (idempotent), or inspect `SELECT * FROM sys.jobs;` |
+| `500 INTERNAL_ERROR` from `accounts_service` / `ledger_service` | Missing `familyledger_app` IAM mapping or table grants | Check `SELECT * FROM sys.iam_pg_role_mappings;` and re-run the grants from [Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-role-familyledger_app) |
+
+`familyledger-services-{env}` is stateless: deleting or rolling it back removes only API Gateway and the HTTP Lambdas, never Cognito, S3, CloudFront, EventBridge or database data.
 
 ---
 
@@ -628,6 +936,11 @@ Deleting `familyledger-services-{env}` first releases `Fn::ImportValue` referenc
 sam delete --stack-name "familyledger-services-$ENV" --region $REGION --no-prompts
 sam delete --stack-name "familyledger-data-$ENV"     --region $REGION --no-prompts
 ```
+```bash
+# Bash / Zsh
+sam delete --stack-name "familyledger-services-$ENV" --region "$REGION" --no-prompts
+sam delete --stack-name "familyledger-data-$ENV"     --region "$REGION" --no-prompts
+```
 
 ### 5.2 Empty Versioned S3 SPA Bucket & Delete Core Stack (`core`)
 
@@ -644,9 +957,25 @@ sam delete --stack-name "familyledger-data-$ENV"     --region $REGION --no-promp
        aws s3api delete-object --bucket $SPA_BUCKET --key $item.Key --version-id $item.VersionId --region $REGION | Out-Null
    }
    ```
+   ```bash
+   # Bash / Zsh (requires jq)
+   SPA_BUCKET="familyledger-spa-${ENV}-${ACCOUNT_ID}"
+   aws s3 rm "s3://$SPA_BUCKET" --recursive --region "$REGION"
+
+   # Remove any remaining non-current versions and delete markers
+   aws s3api list-object-versions --bucket "$SPA_BUCKET" --region "$REGION" --output json \
+     | jq -r '((.Versions // []) + (.DeleteMarkers // []))[] | [.Key, .VersionId] | @tsv' \
+     | while IFS=$'\t' read -r key version_id; do
+         aws s3api delete-object --bucket "$SPA_BUCKET" --key "$key" --version-id "$version_id" --region "$REGION" >/dev/null
+       done
+   ```
 2. Delete `familyledger-core-{env}` (removes CloudFront CDN, OAC, S3 bucket & policy, and Cognito User Pool/Client/Domain; CloudFront deprovisioning typically takes 3–8 minutes):
    ```powershell
    sam delete --stack-name "familyledger-core-$ENV" --region $REGION --no-prompts
+   ```
+   ```bash
+   # Bash / Zsh
+   sam delete --stack-name "familyledger-core-$ENV" --region "$REGION" --no-prompts
    ```
 
 ### 5.3 Disable Deletion Protection & Delete Aurora DSQL Cluster
@@ -657,6 +986,14 @@ $DSQL_ID = "<YOUR_DSQL_CLUSTER_ID>"
 
 aws dsql update-cluster --identifier $DSQL_ID --no-deletion-protection-enabled --region $REGION
 aws dsql delete-cluster --identifier $DSQL_ID --region $REGION
+```
+```bash
+# Bash / Zsh
+aws dsql list-clusters --region "$REGION"
+export DSQL_ID="<YOUR_DSQL_CLUSTER_ID>"
+
+aws dsql update-cluster --identifier "$DSQL_ID" --no-deletion-protection-enabled --region "$REGION"
+aws dsql delete-cluster --identifier "$DSQL_ID" --region "$REGION"
 ```
 
 ### 5.4 (Optional) Remove SAM CLI Staging Stack
@@ -679,4 +1016,16 @@ aws cloudformation list-stacks `
 aws dsql list-clusters --region $REGION
 aws events list-event-buses --region $REGION --query "EventBuses[?starts_with(Name, 'familyledger')]"
 aws cognito-idp list-user-pools --max-results 20 --region $REGION --query "UserPools[?starts_with(Name, 'familyledger')]"
+```
+```bash
+# Bash / Zsh
+aws cloudformation list-stacks \
+  --region "$REGION" \
+  --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE ROLLBACK_COMPLETE DELETE_FAILED \
+  --query "StackSummaries[?starts_with(StackName, 'familyledger')].[StackName,StackStatus]" \
+  --output table
+
+aws dsql list-clusters --region "$REGION"
+aws events list-event-buses --region "$REGION" --query "EventBuses[?starts_with(Name, 'familyledger')]"
+aws cognito-idp list-user-pools --max-results 20 --region "$REGION" --query "UserPools[?starts_with(Name, 'familyledger')]"
 ```

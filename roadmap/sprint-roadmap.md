@@ -20,16 +20,16 @@ Sprint 7 (Week 15)    ──► E2E Test Suite, Multi-Tenant Security Audit, Loa
 
 ## Detailed Deliverables by Sprint
 
-### [Sprint 1](sprint-1/sprint_1_summary.md) (2 Weeks) — ✅ Completed
+### Sprint 1 (2 Weeks) — ✅ Completed
 * **AWS Infrastructure Provisioning**: Cognito User Pool (identity only), API Gateway HTTP API (`X-Family-Id` CORS), S3 + CloudFront hosting, Aurora DSQL cluster, custom EventBridge bus (`$0.00` idle cost; Kinesis removed per ADR-0017).
 * **Rust Multi-Crate Workspace**: Clean Architecture setup (`domain/`, `infrastructure/`, `api/`, `lambdas/`) with pinned dependencies (`sqlx 0.9.0`, `aurora-dsql-sqlx-connector 0.2.2`).
 * **Migration Runner Lambda (`migrate_runner`)**: Deploy embedded SQLx migrator and initial **34 individual SQL migrations** applying all 18 tables and 16 asynchronous indexes.
 
-### [Sprint 2](sprint-2/sprint_2_plan.md) (2 Weeks) — 🚧 In Progress
+### Sprint 2 (2 Weeks) — ✅ Completed
 * **Identity & Family Bounded Context**: `Family`, `FamilyMember`, and `InviteToken` aggregate roots, RPITIT ports, and `lambdas/family_service`.
 * **Multi-Family Workspace Support**: Support users participating in multiple families via `X-Family-Id` context header (ADR-0011) and `GET /profile/families`.
 * **Granular Role-Based Permissions**: Implement fixed roles (`Owner`, `Member`, `Child`) and configurable `Permission` JSON flags for `Role::Other` (ADR-0011).
-* **3-Stack SAM Deployment & Angular Web UI**: Deploy Option B2 (`core` + `data` + `services`) with non-admin `DSQL_USER` mapping, and deliver the Sprint 2 Angular Web SPA ([`sprint_2_ui_plan.md`](sprint-2/sprint_2_ui_plan.md)) in `frontend-web/` (`spartan/ui`, Cognito Hosted UI PKCE, multi-family switcher, member governance, EN/RU i18n). *(Flutter Mobile UI remains deferred to `frontend-mobile/`.)*
+* **3-Stack SAM Deployment & Angular Web UI**: Deploy Option B2 (`core` + `data` + `services`) with non-admin `DSQL_USER` mapping, and deliver the Sprint 2 Angular Web SPA ([ADR-0021](../decisions/0021-angular-spa-architecture-and-ui-library.md), [ADR-0022](../decisions/0022-frontend-web-structure-and-styling.md)) in `frontend-web/` (`spartan/ui`, Cognito Hosted UI PKCE, multi-family switcher, member governance, EN/RU i18n). *(Flutter Mobile UI remains deferred to `frontend-mobile/`.)*
 
 ### Sprint 3 (3 Weeks)
 * **Payment Accounts Context**: `PaymentAccount` aggregate (Credit cards, Debit cards, Cash envelopes, Bank accounts) and `accounts_service`.

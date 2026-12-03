@@ -33,7 +33,7 @@ graph TD
 
 ### 1.1 AWS Stack & Deployment Dependency Graph (3-Stack DAG)
 
-Deployments follow a clean **3-stack 1-way DAG** separating stateful/edge infrastructure (`core`), data/event foundations (`data`), and stateless HTTP Lambdas (`services` — introduced in Sprint 2; see [`aws-deployment-and-teardown.md`](./aws-deployment-and-teardown.md) for full bootstrap/teardown commands):
+Deployments follow a clean **3-stack 1-way DAG** separating stateful/edge infrastructure (`core`), data/event foundations (`data`), and stateless HTTP Lambdas (`services` — introduced in Sprint 2; see [`aws-deployment-and-teardown.md`](../deployment/aws-deployment-and-teardown.md) for full bootstrap/teardown commands):
 
 ```mermaid
 flowchart TD
