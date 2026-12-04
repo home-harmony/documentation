@@ -31,9 +31,9 @@ Sprint 7 (Week 15)    ──► E2E Test Suite, Multi-Tenant Security Audit, Loa
 * **Granular Role-Based Permissions**: Implement fixed roles (`Owner`, `Member`, `Child`) and configurable `Permission` JSON flags for `Role::Other` (ADR-0011).
 * **3-Stack SAM Deployment & Angular Web UI**: Deploy Option B2 (`core` + `data` + `services`) with non-admin `DSQL_USER` mapping, and deliver the Sprint 2 Angular Web SPA ([ADR-0021](../decisions/0021-angular-spa-architecture-and-ui-library.md), [ADR-0022](../decisions/0022-frontend-web-structure-and-styling.md)) in `frontend-web/` (`spartan/ui`, Cognito Hosted UI PKCE, multi-family switcher, member governance, EN/RU i18n). *(Flutter Mobile UI remains deferred to `frontend-mobile/`.)*
 
-### Sprint 3 (3 Weeks)
+### Sprint 3 (3 Weeks) — ✅ Implementation complete (2026-12-04; dev deploy + merge pending, see [`sprint_3_plan.md`](./sprint-3/sprint_3_plan.md))
 * **Payment Accounts Context**: `PaymentAccount` aggregate (Credit cards, Debit cards, Cash envelopes, Bank accounts) and `accounts_service`.
-* **Monthly Balance Snapshots**: `AccountBalanceSnapshot` child entity and monthly closing balance calculation (ADR-0006).
+* **Monthly Balance Snapshots**: `AccountBalanceSnapshot` child entity and monthly closing balance calculation (ADR-0006). Snapshots are a watermarked cache (`as_of`) kept fresh by the `snapshot_worker` Lambda (ledger events via SQS + DLQ, nightly sweep, month-end close schedule), so `current_balance` is exact even for backdated writes.
 * **Ledger Core Context**: Immutable transactions, double-entry financial movements, and accounting amendment flow (`POST /transactions/{id}/amend`, ADR-0012).
 * **Cross-Currency Transfers**: Dual-amount recording (deducted source amount + received destination amount) and implicit FX spread calculation (ADR-0015).
 * **Keyset Pagination**: Keyset cursor pagination with time-sortable UUID v7.
@@ -54,7 +54,7 @@ Sprint 7 (Week 15)    ──► E2E Test Suite, Multi-Tenant Security Audit, Loa
 * **Currency & Exchange Rates Context**: `exchange_rate_fetcher` Lambda with pluggable `ExchangeRateProvider` trait fetching daily official rates from National Bank of Moldova (BNM) or ECB Frankfurter (ADR-0015, ADR-0016).
 
 ### Sprint 6 (2 Weeks)
-* **Scheduled Automation**: EventBridge Scheduler rules for 1st-of-month budget draft creation, month-end account balance snapshots, and daily exchange rate fetching.
+* **Scheduled Automation**: EventBridge Scheduler rules for 1st-of-month budget draft creation and daily exchange rate fetching (month-end account balance snapshots shipped in Sprint 3 with `snapshot_worker`).
 * **Notification Service**: Web push notifications (Angular) and FCM push notifications (Flutter) for bill reminders, budget threshold warnings (>80%), and loan payoff insurance cancellation notices.
 * **Resilience & Caching**: Offline client caching and OCC conflict retry hardening with `aurora-dsql-sqlx-connector`.
 

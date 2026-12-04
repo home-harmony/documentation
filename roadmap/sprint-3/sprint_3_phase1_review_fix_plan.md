@@ -1,6 +1,6 @@
 # FamilyLedger — Sprint 3 Phase 1 Review: Remediation Plan
 
-> **Status:** `Ready for implementation` (D1–D7 approved 2026-12-02; ADR-0006/0012/0015 revisions `Accepted`; specs `AC-15..21` and `LD-19..24` `Approved`, `AC-13`/`AC-14` `Deprecated`; Step 0 choices finalized). Implementation has not started.
+> **Status:** `Ready for implementation` (D1–D7 approved 2026-12-02; ADR-0006/0012/0015 revisions `Accepted`; specs `AC-15..21` and `LD-19..24` `Approved`, `AC-13`/`AC-14` `Deprecated`; Step 0 choices finalized). **Implemented 2026-12-04** on `feat/sprint-3`. Offline gates are green. Workstation gates (PG16 suite, `sam validate`, ARM64 builds, dev deploy, T16) are still open; see §13.
 > **Scope:** `backend/` on branch `feat/sprint-3` (Phase 1: Slices B0–B5), plus the documentation and spec changes the fixes need.
 > **Source:** Phase 1 backend code review dated 2026-12-01, with 9 findings (`R1`–`R9`).
 > **Chosen direction (revised 2026-12-02):** **Watermarked snapshots, maintained asynchronously.**
@@ -352,9 +352,9 @@ Repair with `rebuild_forward(from_month = earliest failing month)` for each affe
 - [x] ADR-0006/0012/0015 (as `Proposed` revisions), aurora-dsql §3.5, the glossary, event-storming, api-design, sprint_3_plan cross-links and the deployment-guide note are updated.
 - [x] ADR-0006/0012/0015 revisions accepted (status → `Accepted`, 2026-12-02).
 - [x] Specs `AC-15..21` and `LD-19..24` `Approved` and `AC-13`/`AC-14` `Deprecated` (2026-12-02).
-- [ ] Generate 1:1 blind tests for `AC-15..21` / `LD-19..24` and retire `AC-13`/`AC-14` tests.
-- [ ] All findings `R1`–`R10` are fixed, and each has at least one test from §11.
-- [ ] W1/W2 are verified for every ledger write path and documented in ADR-0006.
-- [ ] `snapshot_worker` is deployed to dev with its DLQ and sweep metric. T16 has been exercised.
-- [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` pass. The Layer 2a PG16 suite (including T12–T15) is green.
+- [x] Generate 1:1 blind tests for `AC-15..21` / `LD-19..24` and retire `AC-13`/`AC-14` tests (2026-12-04).
+- [x] All findings `R1`–`R10` are fixed, and each has at least one test from §11 (2026-12-04; the PG16-only tests still need to run, next item).
+- [x] W1/W2 are verified for every ledger write path (`LD-24`, single-shot `SOFT_DELETE_TX_SQL`) and documented in ADR-0006.
+- [ ] `snapshot_worker` is deployed to dev with its DLQ and sweep metric. T16 has been exercised. *(Template, build and runbook ready: [`aws-deployment-and-teardown.md` §4.4 / §4.7](../../deployment/aws-deployment-and-teardown.md#47-snapshot-worker-operations-snapshot_worker), [`smoke-tests.md` §2B](../../deployment/smoke-tests.md). Pending: workstation deploy.)*
+- [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` pass. The Layer 2a PG16 suite (including T12–T15) is green. *(First three pass offline on 2026-12-04, with 397 passed. The PG16 suite compiles but needs Docker: `cargo test -p infrastructure -- --ignored --test-threads=1`.)*
 - [ ] The fix branch has been through a code review that checks for contradictions between the docs and the code.

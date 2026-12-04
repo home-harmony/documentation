@@ -4,7 +4,7 @@
 >
 > New here? Read the [Deployment Hub](./README.md) first for a one-page overview and a "which runbook do I need?" table.
 >
-> Upgrading an environment created before Sprint 3? See [§4.4](#44-upgrading-an-existing-sprint-2-environment-to-sprint-3). Verifying a live deployment? See [`smoke-tests.md`](./smoke-tests.md).
+> Upgrading an environment created before the final Sprint 3 build? See [§4.4](#44-upgrading-an-existing-sprint-2-environment-to-sprint-3). It needs a **one-time schema recreate**. Verifying a live deployment? See [`smoke-tests.md`](./smoke-tests.md).
 
 ---
 
@@ -46,11 +46,18 @@ flowchart TD
         FamilyFn["Lambda: familyledger-family-service-{env}\n(DSQL_USER=familyledger_app)"]
         AccountsFn["Lambda: familyledger-accounts-service-{env}\n(DSQL_USER=familyledger_app)"]
         LedgerFn["Lambda: familyledger-ledger-service-{env}\n(DSQL_USER=familyledger_app)"]
+        SnapQueue["SQS: familyledger-snapshot-events-{env}\n(+ DLQ, redrive after 5 receives)"]
+        SnapRule["EventBridge Rule (on imported bus)\nTransactionRecorded / Reversed / Deleted"]
+        SnapSchedules["EventBridge Scheduler\nnightly sweep 02:30 UTC\nmonth-end close 1st 00:10 UTC"]
+        SnapshotFn["Lambda: familyledger-snapshot-worker-{env}\n(DSQL_USER=familyledger_app)"]
         FutureFns["Planned S4-S7 Lambdas:\ndebt, budget, recurring,\nplanning, notif, fx"]
         HttpApi --> FamilyFn
         HttpApi --> AccountsFn
         HttpApi --> LedgerFn
         HttpApi -.-> FutureFns
+        SnapRule --> SnapQueue
+        SnapQueue --> SnapshotFn
+        SnapSchedules --> SnapshotFn
     end
 
     CoreStack -.->|"Fn::ImportValue (CognitoUserPoolId, CognitoWebClientId, CloudFrontUrl)"| ServicesStack
@@ -64,6 +71,9 @@ flowchart TD
     FamilyFn -->|"events:PutEvents"| EventBus
     AccountsFn -->|"events:PutEvents"| EventBus
     LedgerFn -->|"events:PutEvents"| EventBus
+    EventBus -->|"ledger events"| SnapRule
+    SnapshotFn -->|"Rebuild snapshots OCC (familyledger_app)"| DSQL
+    SnapshotFn -->|"AccountBalanceSnapshotted"| EventBus
     FutureFns -.->|"Read/Write OCC + PutEvents"| DSQL
     FutureFns -.-> EventBus
 ```
@@ -82,11 +92,17 @@ flowchart TD
 | **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerEventBus` (`familyledger-events-{env}`) | `AWS::Events::EventBus` | Custom domain event bus replacing Kinesis Data Streams ([`ADR-0017`](../decisions/0017-cdc-and-event-publishing-strategies.md)) | **$0.00** |
 | **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerServiceRole` (`familyledger-service-role-{env}`) | `AWS::IAM::Role` | Least-privilege microservice Lambda role (`dsql:DbConnect` + `events:PutEvents`) | **$0.00** |
 | **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerMigrationRunnerRole` (`familyledger-migration-runner-role-{env}`) | `AWS::IAM::Role` | Schema migration role (`dsql:DbConnect` + `dsql:DbConnectAdmin`) | **$0.00** |
-| **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerMigrateRunnerFunction` (`familyledger-migrate-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda (`provided.al2023`) executing `43` embedded DSQL migrations, `CALL sys.wait_for_job`, role normalization, and `16` system categories seed | **$0.00** |
+| **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerMigrateRunnerFunction` (`familyledger-migrate-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda (`provided.al2023`) executing `47` embedded DSQL migrations, `CALL sys.wait_for_job`, role normalization, and `16` system categories seed | **$0.00** |
 | **SAM `services`** (`services-template.yaml`) | `FamilyLedgerApi` (stage `{env}`) | `AWS::Serverless::HttpApi` | HTTP API front-door with `CognitoJwtAuthorizer` + `X-Family-Id` CORS (`24` routes across `3` services in Sprint 3+) | **$0.00** |
 | **SAM `services`** (`services-template.yaml`) | `FamilyLedgerFamilyServiceFunction` (`familyledger-family-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `9` Identity/Family endpoints (`Role::Guest`, `member_id`/`permissions`) as `DSQL_USER=familyledger_app` | **$0.00** |
 | **SAM `services`** (`services-template.yaml`) | `FamilyLedgerAccountsServiceFunction` (`familyledger-accounts-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `6` Payment Accounts & Monthly Snapshots endpoints (`ADR-0006`) as `DSQL_USER=familyledger_app` | **$0.00** |
 | **SAM `services`** (`services-template.yaml`) | `FamilyLedgerLedgerServiceFunction` (`familyledger-ledger-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `9` Categories & Immutable Ledger endpoints (`ADR-0002`, `ADR-0012`, `ADR-0015`) as `DSQL_USER=familyledger_app` | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerSnapshotWorkerFunction` (`familyledger-snapshot-worker-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda (no HTTP routes) rebuilding watermarked `AccountBalanceSnapshot`s from the full ledger on ledger events, a nightly sweep and the month-end close (`ADR-0006`). Reuses `ServiceRoleArn` as `DSQL_USER=familyledger_app` | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `SnapshotEventsQueue` (`familyledger-snapshot-events-{env}`) + `SnapshotEventsDeadLetterQueue` (`…-dlq-{env}`) | `AWS::SQS::Queue` ×2 | Standard queue (visibility 720 s, SSE) feeding the worker with batch 10 / 5 s window / `ReportBatchItemFailures` / max concurrency 2; DLQ after 5 receives, 14-day retention | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `SnapshotLedgerEventsRule` + `SnapshotEventsQueuePolicy` | `AWS::Events::Rule` + `AWS::SQS::QueuePolicy` | Routes `familyledger.ledger_service` `TransactionRecorded` / `TransactionReversed` / `TransactionDeleted` from the imported bus to the queue | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `familyledger-snapshot-sweep-{env}` + `familyledger-snapshot-month-close-{env}` | `AWS::Scheduler::Schedule` ×2 (SAM `ScheduleV2`, auto-generated invoke role) | `cron(30 2 * * ? *)` → `{"job":"nightly_sweep"}`; `cron(10 0 1 * ? *)` → `{"job":"month_end_close"}` (UTC, after the 6-minute watermark lag) | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `SnapshotWorkerQueueConsumePolicy` (`familyledger-snapshot-worker-sqs-{env}`) | `AWS::IAM::Policy` | Adds `sqs:ReceiveMessage`/`DeleteMessage`/`GetQueueAttributes`/`ChangeMessageVisibility` on the snapshot queue to `familyledger-service-role-{env}` | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `SnapshotEventsDlqAlarm` | `AWS::CloudWatch::Alarm` | Fires when any message lands in the DLQ (no action attached; the nightly sweep self-heals) | **$0.00** (free tier: 10 alarms) |
 | **SAM CLI Managed** | `aws-sam-cli-managed-default` | CloudFormation + S3 | Shared SAM deployment staging bucket (`resolve_s3 = true`) | **$0.00** |
 
 > [!NOTE]
@@ -156,19 +172,20 @@ Attach both of the following permissions to your deployer IAM identity (`program
                "Resource": "arn:aws:iam::<YOUR_ACCOUNT_ID>:role/familyledger-*"
            },
            {
-               "Sid": "AllowPassRoleToLambda",
+               "Sid": "AllowPassRoleToLambdaAndScheduler",
                "Effect": "Allow",
                "Action": "iam:PassRole",
                "Resource": "arn:aws:iam::<YOUR_ACCOUNT_ID>:role/familyledger-*",
                "Condition": {
                    "StringEquals": {
-                       "iam:PassedToService": "lambda.amazonaws.com"
+                       "iam:PassedToService": ["lambda.amazonaws.com", "scheduler.amazonaws.com"]
                    }
                }
            }
        ]
    }
    ```
+   Since Sprint 3, `familyledger-services-{env}` also creates SAM-generated IAM roles for the two `snapshot_worker` schedules (named `familyledger-services-{env}-…`, covered by `familyledger-*`) and passes them to EventBridge Scheduler. It also attaches an inline policy (`familyledger-snapshot-worker-sqs-{env}`) to `familyledger-service-role-{env}`. Hence `scheduler.amazonaws.com` in the `PassRole` condition and `CAPABILITY_IAM` in `samconfig-services.toml`. The deployer additionally needs `sqs:*`, `scheduler:*`, `events:PutRule`/`PutTargets`/`DeleteRule`/`RemoveTargets`/`DescribeRule` and `cloudwatch:PutMetricAlarm`/`DeleteAlarms` on `familyledger-*` resources (already included in `AdministratorAccess` / `PowerUserAccess`).
 2. **Aurora DSQL Admin Token Generation** (for bootstrapping the `familyledger_app` database role in fresh environments):
    - Action `dsql:DbConnectAdmin` (plus `dsql:CreateCluster`, `dsql:GetCluster`, `dsql:ListClusters`, `dsql:UpdateCluster`, `dsql:DeleteCluster`) on `arn:aws:dsql:<REGION>:<YOUR_ACCOUNT_ID>:cluster/*`.
 
@@ -194,11 +211,14 @@ When pulling changes onto a workstation or CI runner that has **Docker**, **AWS 
    cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
    ```
-2. **Step B — Docker (or Rancher Desktop) PostgreSQL 16 Layer 2a Full Integration Suite (`40` tests)**:
+2. **Step B — Docker (or Rancher Desktop) PostgreSQL 16 Layer 2a Full Integration Suite (every `#[ignore]` test)**:
    ```bash
-   # Requires Docker Desktop / daemon running (migrations_pg 43 migrations / 20 indexes / 16 system categories,
-   # family_repository_pg, payment_account_repository_pg, ledger_repository_pg, account_snapshot_repository_pg)
+   # Requires Docker Desktop / daemon running (migrations_pg 47 migrations / 24 indexes / 16 system categories,
+   # family_repository_pg, payment_account_repository_pg, ledger_repository_pg,
+   # account_snapshot_repository_pg incl. the watermark/backdated-rebuild scenario)
    cargo test -p infrastructure -- --ignored --test-threads=1
+   # Optional: refresh offline SQLx metadata (repositories use runtime queries, so expect no diff)
+   cargo sqlx prepare --workspace -- --all-targets
    ```
 3. **Step C — Dependency Vulnerability Audit**:
    ```bash
@@ -211,7 +231,7 @@ When pulling changes onto a workstation or CI runner that has **Docker**, **AWS 
    sam validate -t data-stream-template.yaml --lint
    sam validate -t services-template.yaml --lint
    ```
-5. **Step E — Cross-Compile All 5 ARM64 Lambda Binaries (`provided.al2023`)**:
+5. **Step E — Cross-Compile All 6 ARM64 Lambda Binaries (`provided.al2023`)**:
    ```bash
    cd ../..
    cargo lambda build --release --arm64 --package migrate_runner
@@ -219,6 +239,7 @@ When pulling changes onto a workstation or CI runner that has **Docker**, **AWS 
    cargo lambda build --release --arm64 --package family_service
    cargo lambda build --release --arm64 --package accounts_service
    cargo lambda build --release --arm64 --package ledger_service
+   cargo lambda build --release --arm64 --package snapshot_worker
    # Sprints 4-7: also build debt_planner_service, recurring_service, budget_service, etc.
    ```
 6. **Step F — Angular Web SPA Lint, Tests & Production Build (`frontend-web/`)**:
@@ -405,7 +426,7 @@ aws lambda invoke `
 
 Get-Content target/migrate-response.json
 # Expected on fresh cluster (Sprint 3):
-# {"message":"Schema migrations completed successfully","total_migrations":43,"applied_now":43,"already_applied":0,"active_async_jobs":0}
+# {"message":"Schema migrations completed successfully","total_migrations":47,"applied_now":47,"already_applied":0,"active_async_jobs":0}
 # CloudWatch structured logs also report normalized_roles and seeded_categories: 16 (global system categories).
 
 Remove-Item target/migrate-response.json -Force
@@ -512,7 +533,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES
 ```
 
 > [!NOTE]
-> **Upgrading from Sprint 2?** Existing environments must run the one-time statement `GRANT UPDATE ON TABLE account_balance_snapshots TO familyledger_app;` as `admin` before deploying `accounts_service` (see [§4.4](#44-upgrading-an-existing-sprint-2-environment-to-sprint-3)).
+> **Upgrading from Sprint 2?** Existing environments need a one-time schema recreate and must have `GRANT UPDATE ON TABLE account_balance_snapshots TO familyledger_app;` before deploying `accounts_service` and `snapshot_worker` (see [§4.4](#44-upgrading-an-existing-sprint-2-environment-to-sprint-3)).
 
 Verify the IAM mapping and clear the ephemeral password:
 
@@ -531,13 +552,14 @@ unset PGPASSWORD   # Bash / Zsh
 
 ### Step 6: Build Service Lambdas (ARM64) & Deploy the Services Stack (`familyledger-services-{env}`)
 
-Compiles every microservice crate configured in `services-template.yaml` and deploys `FamilyLedgerApi` + service functions importing `core` and `data` stack exports:
+Compiles every microservice crate configured in `services-template.yaml` and deploys `FamilyLedgerApi` + service functions importing `core` and `data` stack exports. The same stack also creates the `snapshot_worker` Lambda with its SQS queue, DLQ, EventBridge rule, two Scheduler schedules and DLQ alarm (see [§4.7](#47-snapshot-worker-operations-snapshot_worker)). Run [Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-role-familyledger_app) first: the worker writes `account_balance_snapshots` as `familyledger_app` and needs the `UPDATE` grant.
 
 ```powershell
 Set-Location $BACKEND_DIR
 cargo lambda build --release --arm64 --package family_service
 cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
+cargo lambda build --release --arm64 --package snapshot_worker
 # (Future Sprints 4-7: build additional lambda packages before deploying services-template.yaml)
 
 Set-Location $SAM_DIR
@@ -559,6 +581,7 @@ cd "$BACKEND_DIR"
 cargo lambda build --release --arm64 --package family_service
 cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
+cargo lambda build --release --arm64 --package snapshot_worker
 
 cd "$SAM_DIR"
 sam validate -t services-template.yaml --lint
@@ -774,6 +797,7 @@ cargo test --workspace
 cargo lambda build --release --arm64 --package family_service
 cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
+cargo lambda build --release --arm64 --package snapshot_worker
 
 # 3. Validate & deploy services stack
 Set-Location $SAM_DIR
@@ -793,6 +817,7 @@ cargo test --workspace
 cargo lambda build --release --arm64 --package family_service
 cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
+cargo lambda build --release --arm64 --package snapshot_worker
 
 cd "$SAM_DIR"
 sam validate -t services-template.yaml --lint
@@ -819,27 +844,38 @@ Because `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE 
 
 ### 4.3 Full-Product Expansion Roadmap (Sprints 4–7 & Custom Domains)
 
-As remaining bounded contexts and clients ship across Sprints 4–7 (`accounts_service` and `ledger_service` shipped in Sprint 3):
+As remaining bounded contexts and clients ship across Sprints 4–7 (`accounts_service`, `ledger_service` and the `snapshot_worker` with its queue, rule and month-end/nightly schedules shipped in Sprint 3; reuse that block in `services-template.yaml` as the pattern for new event-driven or scheduled workers):
 
 1. **New Bounded-Context Lambdas (Sprints 4–5)**: Add each new crate (`debt_planner_service`, `recurring_service`, `budget_service`, `planning_service`, `notification_service`, `exchange_rate_fetcher`) under `backend/lambdas/<service>/` wrapping Axum with `tower::ServiceBuilder::new().map_request(api::auth::strip_apigw_stage_prefix)`, wire its `AWS::Serverless::Function` block in `services-template.yaml` reusing `ServiceRoleArn`, `DSQL_ENDPOINT`, `DSQL_USER: familyledger_app`, and `EventBusName`, compile with `cargo lambda build --release --arm64 --package <service>`, and deploy `familyledger-services-{env}`.
-2. **EventBridge Schedules & Bus Rules (Sprints 4–6)**: Define EventBridge Scheduler rules (daily FX sync, month-end account snapshots, 1st-of-month draft budget seeding) and custom bus target rules on `FamilyLedgerEventBus` inside `services-template.yaml`.
+2. **EventBridge Schedules & Bus Rules (Sprints 4–6)**: Define EventBridge Scheduler rules (daily FX sync, 1st-of-month draft budget seeding; month-end account snapshots already exist) and custom bus target rules on `FamilyLedgerEventBus` inside `services-template.yaml`.
 3. **AI-Native / SDUI Capabilities (Sprint 6+, `ADR-0018`)**: Add least-privilege `bedrock:InvokeModel` IAM statements on the dedicated AI assistant Lambda role and verify CSP `connect-src` in `template.yaml` covers any streaming endpoint introduced.
 4. **Custom Production Domain & Flutter Mobile OAuth Callbacks (`prod`)**: For a custom web domain (`app.<domain>`), attach an ACM certificate in `us-east-1` (`Aliases` + `ViewerCertificate`) to `FamilyLedgerCdn`, point Route 53 Alias records to CloudFront, and update `CognitoCallbackUrl`/`CognitoLogoutUrl` (and append Flutter Android custom scheme callbacks to `FamilyLedgerWebAppClient` or a dedicated mobile app client when mobile ships).
 
 ### 4.4 Upgrading an Existing Sprint 2 Environment to Sprint 3
 
-Environments bootstrapped before Sprint 3 (36 migrations, only `family_service`) need these changes: 43 migrations (`'other'` → `'guest'` role normalization, 16 seeded system categories), one extra database privilege, and two new Lambdas (`accounts_service`, `ledger_service`). `core` is unchanged. Run, in this order:
+Environments bootstrapped before Sprint 3 (36 migrations, only `family_service`) need these changes: 47 migrations (`'other'` → `'guest'` role normalization, 16 seeded system categories, the `as_of` snapshot watermark and four async ledger indexes on `created_at`/`deleted_at`), one extra database privilege, and three new Lambdas (`accounts_service`, `ledger_service`, `snapshot_worker`) plus the worker's SQS queue, DLQ, rule and schedules. `core` is unchanged.
 
-1. **Deploy `data`** with the new `migrate_runner` — [Step 3](#step-3-build-migrate_runner-arm64--deploy-the-data-stack-familyledger-data-env).
-2. **Invoke the migration Lambda** — [Step 4](#step-4-invoke-migrate_runner--verify-schema-on-aurora-dsql). Expect `"total_migrations":43,"applied_now":7,"already_applied":36,"active_async_jobs":0`.
-3. **Grant the new privilege** (once, as `admin`; connect as in [Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-role-familyledger_app)). `account_balance_snapshots` is written with `INSERT … ON CONFLICT DO UPDATE`, which requires `UPDATE`:
+> [!IMPORTANT]
+> **The database schema must be recreated (one-time, dev only).** The Sprint 3 watermark fix (ADR-0006) added `as_of TIMESTAMPTZ NOT NULL` to the **existing** migration `20260616000005_create_account_balance_snapshots.sql` instead of a new `ALTER TABLE`. Aurora DSQL cannot `ALTER COLUMN … SET NOT NULL`, and no production data existed. As a result, `migrate_runner` against a cluster that already applied the original file fails with *`migration 20260616000005 was previously applied but has been modified`*, and `CREATE TABLE IF NOT EXISTS` would never add the column anyway. Any cluster created before this change, including ones that already ran an earlier Sprint 3 build (43 migrations), has to start from an empty schema:
+>
+> 1. **Recommended: new cluster.** Tear down the old one ([§5.3](#53-disable-deletion-protection--delete-aurora-dsql-cluster)) and create a new one ([Step 1](#step-1-provision-the-amazon-aurora-dsql-cluster)). Put the new identifier into `DsqlClusterIdentifier` in `samconfig-data.toml` and `samconfig-services.toml` (or pass it via `--parameter-overrides`), and into `DSQL_ID`/`DSQL_ENDPOINT` in your shell and `.env.{env}`.
+> 2. **Alternative: keep the cluster.** As `admin`, drop every application table plus `_sqlx_migrations` (`DROP TABLE IF EXISTS … ;` one statement per table, children before parents), then continue below. Re-run Step 5 afterwards, because the table grants disappear with the tables.
+>
+> This is a one-off. Every later schema change is a new migration file ([§4.2](#42-applying-new-schema-migrations)).
+
+Then run, in this order:
+
+1. **Deploy `data`** with the new `migrate_runner`, and the new `DsqlClusterIdentifier` if you created a cluster: [Step 3](#step-3-build-migrate_runner-arm64--deploy-the-data-stack-familyledger-data-env). The service role's `dsql:DbConnect` resource follows that parameter.
+2. **Invoke the migration Lambda**: [Step 4](#step-4-invoke-migrate_runner--verify-schema-on-aurora-dsql). On the empty schema expect `"total_migrations":47,"applied_now":47,"already_applied":0,"active_async_jobs":0`.
+3. **Bootstrap `familyledger_app`** ([Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-role-familyledger_app)): IAM mapping, default privileges and table grants. Make sure the grants include the privilege Sprint 2 runbooks did not have. `account_balance_snapshots` is written with `INSERT … ON CONFLICT DO UPDATE … RETURNING` by both `accounts_service` and `snapshot_worker`, which requires `UPDATE`:
    ```sql
    GRANT UPDATE ON TABLE account_balance_snapshots TO familyledger_app;
    ```
-   Skipping this makes `accounts_service` fail with `42501 permission denied for table account_balance_snapshots`.
-4. **Deploy `services`** — [Step 6](#step-6-build-service-lambdas-arm64--deploy-the-services-stack-familyledger-services-env).
-5. **Deploy the SPA** from the matching `frontend-web/` revision — [Step 8](#step-8-build--deploy-frontend-angular-spa-frontend-web-to-s3--cloudfront). Old SPA builds that still send the role `"other"` get `400 INVALID_JSON` after step 4.
-6. **Verify** with [`smoke-tests.md`](./smoke-tests.md).
+   Without it, both Lambdas fail with `42501 permission denied for table account_balance_snapshots`.
+4. **Deploy `services`**: [Step 6](#step-6-build-service-lambdas-arm64--deploy-the-services-stack-familyledger-services-env). This builds `snapshot_worker` too. The first deploy creates the SQS queue, DLQ, EventBridge rule, the two schedules and the IAM policy on `familyledger-service-role-{env}`.
+5. **Sync outputs**: [Step 7](#step-7-synchronize-all-3-stack-outputs-to-backendenvenv--smoke-check). On a new cluster, `DSQL_*` changes, and `API_GATEWAY_URL` changes too if you recreated `services`.
+6. **Deploy the SPA** from the matching `frontend-web/` revision: [Step 8](#step-8-build--deploy-frontend-angular-spa-frontend-web-to-s3--cloudfront). Old SPA builds that still send the role `"other"` get `400 INVALID_JSON`.
+7. **Verify** with [`smoke-tests.md`](./smoke-tests.md), including the snapshot worker checks (§4.7 below).
 
 ### 4.5 Clean 3-Stack Recreation (Preserving Existing Aurora DSQL Cluster)
 
@@ -853,13 +889,14 @@ sam delete --stack-name "familyledger-data-$ENV"     --region $REGION --no-promp
 # (Empty S3 SPA bucket if non-empty — see Section 5.2)
 sam delete --stack-name "familyledger-core-$ENV"     --region $REGION --no-prompts
 
-# 2. Rebuild all 5 ARM64 Lambdas
+# 2. Rebuild all 6 ARM64 Lambdas
 Set-Location $BACKEND_DIR
 cargo lambda build --release --arm64 --package cognito_pre_signup
 cargo lambda build --release --arm64 --package migrate_runner
 cargo lambda build --release --arm64 --package family_service
 cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
+cargo lambda build --release --arm64 --package snapshot_worker
 
 # 3. Redeploy in forward DAG order (core -> data -> migrate -> services)
 Set-Location $SAM_DIR
@@ -878,9 +915,9 @@ sam delete --stack-name "familyledger-data-$ENV"     --region "$REGION" --no-pro
 # (Empty the S3 SPA bucket first if non-empty — see §5.2)
 sam delete --stack-name "familyledger-core-$ENV"     --region "$REGION" --no-prompts
 
-# 2. Rebuild all 5 ARM64 Lambdas
+# 2. Rebuild all 6 ARM64 Lambdas
 cd "$BACKEND_DIR"
-for pkg in cognito_pre_signup migrate_runner family_service accounts_service ledger_service; do
+for pkg in cognito_pre_signup migrate_runner family_service accounts_service ledger_service snapshot_worker; do
   cargo lambda build --release --arm64 --package "$pkg"
 done
 
@@ -901,6 +938,7 @@ After recreation, re-run Step 7 (`backend/.env.{env}` sync — `COGNITO_USER_POO
   - `aws logs tail "/aws/lambda/familyledger-family-service-$ENV" --since 30m --follow --region $REGION`
   - `aws logs tail "/aws/lambda/familyledger-accounts-service-$ENV" --since 30m --follow --region $REGION`
   - `aws logs tail "/aws/lambda/familyledger-ledger-service-$ENV" --since 30m --follow --region $REGION`
+  - `aws logs tail "/aws/lambda/familyledger-snapshot-worker-$ENV" --since 30m --follow --region $REGION`
 - **Inspect Async Index Jobs on DSQL**: Connect via `psql` and run `SELECT * FROM sys.jobs;`
 - **Cognito JWT Validation**: API Gateway's `CognitoJwtAuthorizer` checks `aud = CognitoWebAppClientId`, so HTTP clients must present Cognito **`IdToken`** (not `AccessToken`).
 - **API Gateway Stage Prefix**: `lambda_http` passes `/{env}/...` paths to Axum; all HTTP Lambdas strip the leading stage segment via `api::auth::strip_apigw_stage_prefix`.
@@ -914,8 +952,62 @@ After recreation, re-run Step 7 (`backend/.env.{env}` sync — `COGNITO_USER_POO
 | `404` instead of `405` on `PUT /transactions/{id}` | Older `services-template.yaml` without the explicit route | Redeploy `services` from the current template |
 | `migrate_runner` reports `active_async_jobs > 0` or times out | An async index/constraint job is still running | Re-invoke `familyledger-migrate-{env}` (idempotent), or inspect `SELECT * FROM sys.jobs;` |
 | `500 INTERNAL_ERROR` from `accounts_service` / `ledger_service` | Missing `familyledger_app` IAM mapping or table grants | Check `SELECT * FROM sys.iam_pg_role_mappings;` and re-run the grants from [Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-role-familyledger_app) |
+| `migrate_runner` fails with `migration 20260616000005 was previously applied but has been modified` | Cluster schema predates the in-place `as_of` DDL change | Recreate the schema once (see the note in [§4.4](#44-upgrading-an-existing-sprint-2-environment-to-sprint-3)) |
+| `column "as_of" does not exist` from `accounts_service` / `snapshot_worker` | Same cause, on a cluster whose `_sqlx_migrations` was edited by hand | Recreate the schema (§4.4); never patch `_sqlx_migrations` checksums |
+| `services` deploy fails creating the SQS event source mapping: *execution role does not have permissions to call ReceiveMessage* | IAM propagation lag for `familyledger-snapshot-worker-sqs-{env}` (the function `DependsOn` it, but IAM is eventually consistent) | Re-run `sam deploy` for `services`; the second attempt succeeds |
+| `services` deploy fails with `iam:PassRole … scheduler.amazonaws.com` | Deployer policy predates Sprint 3 | Add `scheduler.amazonaws.com` to the `PassRole` condition ([§2.2](#22-deployer-iam-permissions)) |
+| Worker log shows `MonthNotClosed` after a manual `{"job":"month_end_close"}` | Invoked within the first `WATERMARK_LAG` (6 min) of a UTC month (ADR-0006 D7) | Expected; re-run after 00:06 UTC or let the 00:10 schedule do it |
+| `SnapshotEventsDlqAlarm` in `ALARM` | Worker failed one message 5 times (DSQL outage, bad payload) | Read worker logs; balances stay exact anyway and the nightly sweep repairs snapshots. Redrive or purge the DLQ (§4.7) |
 
-`familyledger-services-{env}` is stateless: deleting or rolling it back removes only API Gateway and the HTTP Lambdas, never Cognito, S3, CloudFront, EventBridge or database data.
+`familyledger-services-{env}` is stateless: deleting or rolling it back removes only API Gateway, the Lambdas, the snapshot queues/rule/schedules and the worker's inline IAM policy, never Cognito, S3, CloudFront, the EventBridge bus or database data. Messages still in the snapshot queues are lost on delete. That is harmless: the next nightly sweep (or the first manual sweep) rebuilds every stale snapshot.
+
+### 4.7 Snapshot Worker Operations (`snapshot_worker`)
+
+`AccountBalanceSnapshot` rows are a **watermarked cache** (ADR-0006). Each row stores `as_of = now − 6 min`, and `GET /accounts/{id}` adds back every ledger row created or deleted after `as_of`, so **balances are exact even if the worker never runs**. The worker only keeps that delta small. It has three triggers, all rebuilding from the full ledger and idempotent:
+
+| Trigger | Input | What it does |
+| :--- | :--- | :--- |
+| SQS (`familyledger-snapshot-events-{env}`) | `TransactionRecorded` / `TransactionReversed` / `TransactionDeleted` from `ledger_service` | Collapses the batch to the earliest affected business month per account and rebuilds that month forward, clamped to existing snapshots. Failed accounts are returned as `batchItemFailures`, so only their messages retry. |
+| Schedule `familyledger-snapshot-sweep-{env}` (daily 02:30 UTC) | `{"job":"nightly_sweep"}` | Finds accounts with rows created or deleted after their latest snapshot's `as_of` and rebuilds them. Emits the EMF metric `StaleSnapshotAccountsRepaired` (namespace `FamilyLedger/Snapshots`). |
+| Schedule `familyledger-snapshot-month-close-{env}` (1st of month 00:10 UTC) | `{"job":"month_end_close"}` | Closes the previous UTC month for every active account. |
+
+Manual runs are safe at any time, for example right after a deploy or after a DLQ alarm:
+
+```powershell
+aws lambda invoke --function-name "familyledger-snapshot-worker-$ENV" --region $REGION `
+  --cli-binary-format raw-in-base64-out --payload '{"job":"nightly_sweep"}' target/sweep.json
+Get-Content target/sweep.json; Remove-Item target/sweep.json -Force
+
+# Queue depth / DLQ inspection
+$DLQ_URL = aws cloudformation describe-stacks --stack-name "familyledger-services-$ENV" --region $REGION --query "Stacks[0].Outputs[?OutputKey=='SnapshotEventsDeadLetterQueueUrl'].OutputValue" --output text
+aws sqs get-queue-attributes --queue-url $DLQ_URL --attribute-names ApproximateNumberOfMessages --region $REGION
+# After fixing the cause: redrive to the source queue (or purge; the sweep repairs anyway)
+aws sqs start-message-move-task --source-arn (aws sqs get-queue-attributes --queue-url $DLQ_URL --attribute-names QueueArn --query Attributes.QueueArn --output text --region $REGION) --region $REGION
+```
+
+<details>
+<summary><strong>Bash / Zsh</strong></summary>
+
+```bash
+aws lambda invoke --function-name "familyledger-snapshot-worker-$ENV" --region "$REGION" \
+  --cli-binary-format raw-in-base64-out --payload '{"job":"nightly_sweep"}' target/sweep.json
+cat target/sweep.json; rm -f target/sweep.json
+
+DLQ_URL="$(aws cloudformation describe-stacks --stack-name "familyledger-services-$ENV" --region "$REGION" \
+  --query "Stacks[0].Outputs[?OutputKey=='SnapshotEventsDeadLetterQueueUrl'].OutputValue" --output text)"
+aws sqs get-queue-attributes --queue-url "$DLQ_URL" --attribute-names ApproximateNumberOfMessages --region "$REGION"
+DLQ_ARN="$(aws sqs get-queue-attributes --queue-url "$DLQ_URL" --attribute-names QueueArn --query Attributes.QueueArn --output text --region "$REGION")"
+aws sqs start-message-move-task --source-arn "$DLQ_ARN" --region "$REGION"
+```
+
+</details>
+
+Verify the triggers exist after a deploy:
+
+```bash
+aws scheduler list-schedules --name-prefix "familyledger-snapshot-" --region "$REGION" --query "Schedules[].{Name:Name,State:State}"
+aws lambda list-event-source-mappings --function-name "familyledger-snapshot-worker-$ENV" --region "$REGION" --query "EventSourceMappings[].{State:State,Batch:BatchSize}"
+```
 
 ---
 

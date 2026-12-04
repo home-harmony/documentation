@@ -256,7 +256,34 @@ Also confirm there are no `ERROR` entries after the run (verifies `familyledger_
 aws logs tail "/aws/lambda/familyledger-family-service-${ENV}"   --since 10m --region "$REGION"
 aws logs tail "/aws/lambda/familyledger-accounts-service-${ENV}" --since 10m --region "$REGION"
 aws logs tail "/aws/lambda/familyledger-ledger-service-${ENV}"   --since 10m --region "$REGION"
+aws logs tail "/aws/lambda/familyledger-snapshot-worker-${ENV}"  --since 10m --region "$REGION"
 ```
+
+### 2B. Snapshot worker (optional, ADR-0006)
+
+Steps 4–8 published `TransactionRecorded` / `TransactionReversed` / `TransactionDeleted`, so the worker has already received a few SQS batches. There were no snapshots for the account yet, so those batches were no-ops. To exercise the write path:
+
+```bash
+# a) The pipeline is wired: event source mapping Enabled, both schedules ENABLED, DLQ empty
+aws lambda list-event-source-mappings --function-name "familyledger-snapshot-worker-${ENV}" --region "$REGION" --query "EventSourceMappings[].State"
+aws scheduler list-schedules --name-prefix "familyledger-snapshot-" --region "$REGION" --query "Schedules[].[Name,State]"
+DLQ_URL="$(aws cloudformation describe-stacks --stack-name "familyledger-services-${ENV}" --region "$REGION" \
+  --query "Stacks[0].Outputs[?OutputKey=='SnapshotEventsDeadLetterQueueUrl'].OutputValue" --output text)"
+aws sqs get-queue-attributes --queue-url "$DLQ_URL" --attribute-names ApproximateNumberOfMessages --region "$REGION"   # "0"
+
+# b) Close the previous month for every active account, then sweep (both idempotent; safe to repeat)
+aws lambda invoke --function-name "familyledger-snapshot-worker-${ENV}" --region "$REGION" \
+  --cli-binary-format raw-in-base64-out --payload '{"job":"month_end_close"}' /dev/stdout
+aws lambda invoke --function-name "familyledger-snapshot-worker-${ENV}" --region "$REGION" \
+  --cli-binary-format raw-in-base64-out --payload '{"job":"nightly_sweep"}' /dev/stdout
+
+# c) GET /accounts/{id}/snapshots -> items[0] has year_month = previous month, closing_balance = the opening
+#    balance, and an `as_of` about 6 minutes before computed_at. GET /accounts/{id} balance is unchanged (1000.00).
+fl_api GET "/accounts/$ACC_ID/snapshots" "$A" "$FAMILY_ID"
+jq '.items[0] | {year_month, closing_balance, computed_at, as_of}' <<<"$BODY"
+```
+
+Running `month_end_close` within the first 6 minutes of a UTC month logs `MonthNotClosed` and writes nothing. That is expected (ADR-0006 D7).
 
 ---
 

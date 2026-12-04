@@ -28,6 +28,8 @@
 
 ### Sprint 3 — what is still open (blocks Sprint 4)
 
+> **Update 2026-12-04:** G1, G2 and G4 are closed on `feat/sprint-3`. Spec gate green, `R1`–`R10` implemented, `snapshot_worker` + SQS/DLQ/schedules in `services-template.yaml`, 47 migrations / 24 indexes, 397 tests passing, docs synced. G3 (workstation gates + dev deploy, with a one-time schema recreate per runbook §4.4) and G5 (merge) remain.
+
 | # | Gap | Evidence | Why it blocks Sprint 4 |
 | :--- | :--- | :--- | :--- |
 | G1 | **Backend CI gate is red.** `AC-15..21` and `LD-19..20, LD-22..24` are `Approved` with no tests; tests still cite `Deprecated` `AC-13`/`AC-14`. | `cargo test -p domain --test spec_traceability` → 1 failed (14 violations), run 2026-12-03 | Every Sprint 4 slice gate starts with `cargo test --workspace`. |
