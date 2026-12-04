@@ -20,6 +20,17 @@
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
+### Code mapping (`backend/domain/src/`, [ADR-0023](../decisions/0023-domain-crate-bounded-context-modules.md))
+
+| Bounded context | Module | May import |
+| :--- | :--- | :--- |
+| (shared) | `shared_kernel` | nothing |
+| Identity & Family | `family` | `shared_kernel` |
+| Payment Cards & Accounts | `accounts` | `shared_kernel` |
+| Ledger Core | `ledger` | `shared_kernel`, `accounts` |
+
+Other contexts are not yet implemented; each will get a sibling module following the same rule.
+
 ---
 
 ## 1. Identity & Family Context

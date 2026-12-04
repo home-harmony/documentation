@@ -1,6 +1,6 @@
 # Domain Crate: Bounded-Context Modules (Variant A) — Implementation Plan
 
-- **Status**: `Draft`. Decisions D1–D6 accepted by the human on 2026-12-04 with the recommended defaults. Implementation has not started; it begins on `refactor/domain-bounded-contexts` once `feat/sprint-3` is merged. The ADR is written as `Proposed`.
+- **Status**: `Draft`. Decisions D1–D6 accepted by the human on 2026-12-04 with the recommended defaults. Phases 0–5 and 8 implemented on `refactor/domain-bounded-contexts` (2026-12-04), uncommitted pending human review; optional Phases 6 (per-context errors) and 7 (per-context events) not started. ADR-0023 written as `Proposed`.
 - **Scope**: `backend/domain` only, plus import updates in `api`, `infrastructure`, `lambdas/*`. **No behaviour change.**
 - **Branch**: `refactor/domain-bounded-contexts`, cut from `main` after `feat/sprint-3` is merged and **before** `feat/sprint-4` adds the Debt context. Land it as its own PR.
 - **Goal**: make the code layout match [`bounded-contexts.md`](../../domain/bounded-contexts.md), with compiler-visible seams that a later split into one crate per context (Variant B) can reuse.
