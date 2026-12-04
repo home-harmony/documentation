@@ -316,7 +316,7 @@ Same rules as Sprint 3: **UI mock approval gate** before each screen, zero JS fl
 | Phase / Slice | Status | Notes |
 | :--- | :--- | :--- |
 | Sprint 3 merge + domain refactor | ✅ Done | Both merged to `main`; `feature/sprint-4` cut in all 3 repos (2026-12-04). |
-| Workstream 0 — carry-over `W0.1–W0.4` | ⏳ Not started | C1 amend test, C2 migration count, consumer harness, workstation gates. |
+| Workstream 0 — carry-over `W0.1–W0.4` | 🔄 W0.1–W0.3 done (2026-12-04, uncommitted) | **W0.1** count 47 + 4 missing indexes in `migrations_pg.rs`. **W0.2 (C1)**: the test was wrong, not the code — it asserted Reversal and Corrected share one `occurred_at`, which `LD-19` rules out; now asserts the exact spec'd dates. **W0.3**: `infrastructure::events::consumer` (`EventHandler`, `consume_batch`, parse/response helpers); `snapshot_worker` reuses the helpers, behaviour unchanged. Gates: fmt, clippy, `cargo test --workspace` 407 passed, PG16 42/42. **W0.4 open**: `sam`, `cargo-lambda`, `sqlx-cli` not installed on the workstation; dev deploy + smoke tests need the human. |
 | Phase 0 — Decisions | 🔄 In progress (rev. 5) | All `S4-P0-*` decided and ADR-0023 accepted (2026-12-04). ADR-0007/0008/0009 revisions accepted. Open: glossary/architecture doc sync, `LN`/`LD`/`VO`/`FM` rules as `Draft`. |
 | Phase 1 — Backend `B0`–`B9` | ⏳ Not started | Blocked by Gate 0 and Gate 1. B5 cut to Sprint 5; B6 stretch. |
 | Phase 2 — Frontend `U0`–`U4` | ⏳ Not started | Blocked by Gate 2. |
