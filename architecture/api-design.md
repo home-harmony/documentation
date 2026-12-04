@@ -122,19 +122,63 @@ DELETE /transactions/{id}                         # Soft-delete transaction (set
 
 **Ledger Error Codes**: `400 INVALID_TRANSACTION_ID`, `400 INVALID_CATEGORY_ID`, `400 INVALID_CURSOR`, `400 INVALID_PAGE_LIMIT`, `400 INVALID_QUERY_PARAM`, `404 ACCOUNT_NOT_FOUND`, `404 TRANSACTION_NOT_FOUND`, `404 CATEGORY_NOT_FOUND`, `405 METHOD_NOT_ALLOWED`, `409 IDEMPOTENCY_CONFLICT`, `409 TRANSACTION_ALREADY_AMENDED`, `409 CANNOT_MODIFY_SYSTEM_CATEGORY`, `410 TRANSACTION_DELETED`, `410 ACCOUNT_DELETED`, `410 CATEGORY_DELETED`, `422 NON_POSITIVE_AMOUNT`, `422 CURRENCY_MISMATCH`, `422 CROSS_CURRENCY_DESTINATION_REQUIRED`, `422 SAME_CURRENCY_DESTINATION_FORBIDDEN`, `422 SAME_ACCOUNT_TRANSFER`, `422 INVALID_CASH_WITHDRAWAL_ACCOUNTS`, `422 CATEGORY_KIND_MISMATCH`, `422 CANNOT_AMEND_REVERSAL`, `422 CANNOT_MUTATE_LOAN_PAYMENT`, `422 INVALID_CATEGORY_NAME`, `422 INVALID_CATEGORY_ICON`, `422 INVALID_HEX_COLOR`, `422 INVALID_TAG`, `422 TOO_MANY_TAGS`, `422 INVALID_DESCRIPTION`.
 
-### 2.5 Debt Planner & Repayment Optimizer
+### 2.5 Debt Planner & Repayment Optimizer (`debt_planner_service`)
+
+*Sprint 4, planned (slices B1–B8, [`sprint_4_plan.md`](../roadmap/sprint-4/sprint_4_plan.md)); not implemented yet. ADR-0007, ADR-0008, ADR-0009 (revisions 2026-12-04).*
+
 ```http
-GET    /loan-kinds                       # List system standard loan kinds + family custom loan kinds (ADR-0007)
-POST   /loan-kinds                       # Owner/Member: create a custom family loan kind
-GET    /loans                            # Member+ with ViewLoans permission: list all active loans
-POST   /loans                            # Register a loan/credit with principal, interest, minimum payment, and loan_kind_id
-GET    /loans/{id}                       # Get loan details, payments history, and linked account/insurance
-PUT    /loans/{id}                       # Update loan terms or linked credit card account (ADR-0014)
-DELETE /loans/{id}                       # Soft-delete loan
-POST   /loans/{id}/payments              # Record a loan payment (principal + interest breakdown; emits LoanPaymentRecorded)
-GET    /loans/repayment-plan             # Get latest cached Avalanche/Snowball repayment plan projection
-POST   /loans/repayment-plan/generate    # Recalculate plan projection: { strategy: "avalanche" | "snowball", extra_budget }
+GET    /loan-kinds                                   # Debt read: list system standard loan kinds + family custom loan kinds (ADR-0007)
+POST   /loan-kinds                                   # ManageLoans (Owner/Member): create a custom family loan kind
+PUT    /loan-kinds/{id}                              # ManageLoans: rename a family kind (system kinds -> 409 CANNOT_MODIFY_SYSTEM_LOAN_KIND)
+DELETE /loan-kinds/{id}                              # ManageLoans: soft-delete a family kind (loans keep their FK)
+GET    /loans                                        # Debt read: list the family's non-deleted loans
+POST   /loans                                        # ManageLoans: register a loan (linked_account_id rejected until Sprint 5)
+POST   /loans/repayment-plan/generate                # Debt read: compute one strategy + baseline on demand; nothing stored
+GET    /loans/{id}                                   # Debt read: loan details + suggested_next_payment
+PUT    /loans/{id}                                   # ManageLoans: edit mutable fields; status Active <-> Paused only
+DELETE /loans/{id}                                   # ManageLoans: soft-delete loan
+POST   /loans/{id}/payments                          # ManageLoans + ledger rights on payer account: record a payment (emits LoanPaymentRecorded)
+GET    /loans/{id}/payments                          # Debt read: payment history (keyset, ADR-0002)
+POST   /loans/{id}/payments/{payment_id}/reverse     # Sprint 4 stretch (B6): reverse the latest non-reversed payment
 ```
+
+*Route precedence*: the static `/loans/repayment-plan/generate` route must win over `/loans/{id}` (pinned by a handler test). The stored-plan read `GET /loans/repayment-plan?strategy=…` (with `is_stale`) is **Sprint 5**; Sprint 4 has no stored plans.
+
+*Authorization (`S4-P0-6`)*: **Debt read** reuses `Role::assert_debt_access` (Owner/Member; Guest only with `ViewLoans`; Child denied → `403 INSUFFICIENT_ROLE`). Writes to loans and kinds need `DomainAction::ManageLoans` (Owner/Member). Recording or reversing a payment also needs ledger rights on the payer account: `RecordAnyTransaction`, or `RecordOwnTransactions` and the caller owns the account (`LD-21`). Computing a plan is a read.
+
+#### 2.5.1 Debt Planner Wire Contracts (`debt_planner_service`)
+
+| Route | Auth Scope | Request Body / Query | Success Response | Domain Events Emitted |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET /loan-kinds` | Debt read | — | `200 OK` `{ items: [LoanKindResponse] }` *(system kinds ∪ the family's non-deleted kinds)* | — |
+| `POST /loan-kinds` | `ManageLoans` | `{ name }` *(`code` is server-generated: `custom_` + 12 hex chars)* | `201 Created` `LoanKindResponse` | `LoanKindCreated` |
+| `PUT /loan-kinds/{id}` | `ManageLoans` | `{ name }` | `200 OK` `LoanKindResponse` *(system kind → `409 CANNOT_MODIFY_SYSTEM_LOAN_KIND`; deleted kind → `410`)* | *(None)* |
+| `DELETE /loan-kinds/{id}` | `ManageLoans` | — | `204 No Content` *(system kind → `409 CANNOT_MODIFY_SYSTEM_LOAN_KIND`; loans keep their FK and still show the kind name; a deleted kind cannot be chosen for new or edited loans → `410`)* | *(None)* |
+| `GET /loans` | Debt read | — | `200 OK` `{ items: [LoanResponse] }` | — |
+| `POST /loans` | `ManageLoans` | `{ name, lender?: string, loan_kind_id: UUID, principal: { amount, currency }, current_balance: { amount, currency }, annual_interest_rate_percent: string, monthly_payment: { amount, currency }, next_payment_date: date, opened_at: date, expected_payoff_date?: date }` *(all money in one currency → else `422 CURRENCY_MISMATCH`; `linked_account_id` → `400` unknown field until Sprint 5)* | `201 Created` `LoanResponse` | `LoanRegistered` |
+| `GET /loans/{id}` | Debt read | — | `200 OK` `LoanResponse` + `suggested_next_payment: { amount, principal_portion, interest_portion }` *(interest = `balance × rate / 12` rounded, rest principal; `410 LOAN_DELETED` if soft-deleted)* | — |
+| `PUT /loans/{id}` | `ManageLoans` | `{ name, lender?, loan_kind_id, annual_interest_rate_percent, monthly_payment, next_payment_date, expected_payoff_date?, status: "active" \| "paused" }` *(`principal`, currency and `opened_at` are immutable; `PaidOff` cannot be set or left by `PUT` → `409 INVALID_STATUS_TRANSITION`; `linked_account_id` → `400`)* | `200 OK` `LoanResponse` | *(None)* |
+| `DELETE /loans/{id}` | `ManageLoans` | — | `204 No Content` *(already deleted → `410 LOAN_DELETED`)* | *(None)* |
+| `POST /loans/{id}/payments` | `ManageLoans` + ledger rights on `source_account_id` | `{ amount: { amount, currency }, principal_portion: { amount, currency }, interest_portion: { amount, currency }, paid_at: date, source_account_id: UUID, idempotency_key: UUID }` | `201 Created` (or `200 OK` on matching idempotent replay) `LoanPaymentResponse` *(`ledger_status: "pending"` until the ledger row exists)* | `LoanPaymentRecorded`, `LoanPaidOff` if the balance reaches `0` *(`0` on replay)* |
+| `GET /loans/{id}/payments` | Debt read | `?cursor=<b64>&limit=1..50` | `200 OK` `{ items: [LoanPaymentResponse], next_cursor, has_more }` | — |
+| `POST /loans/{id}/payments/{payment_id}/reverse` *(Sprint 4 stretch, B6)* | `ManageLoans` + ledger rights on the payment's `source_account_id` | — | `200 OK` `LoanPaymentResponse` *(reversal fields set; loan balance `+= principal_portion`, `next_payment_date` restored from `prev_next_payment_date`, `PaidOff → Active`)* | `LoanPaymentReversed` |
+| `POST /loans/repayment-plan/generate` | Debt read | `{ strategy: "avalanche" \| "snowball", extra_budget: { amount, currency } }` *(`extra_budget` in the family `home_currency`)* | `200 OK` `RepaymentPlanResponse` *(computed on demand, nothing stored; the UI calls once per strategy)* | — |
+
+**`LoanKindResponse` Schema**: `{ id: UUID, family_id: UUID | null, is_system: bool, code: string, name: string, deleted_at: ISO8601 | null }`.
+
+**`LoanResponse` Schema**: `{ id: UUID, family_id: UUID, name: string, lender: string | null, loan_kind_id: UUID, loan_kind_name: string, principal: { amount, currency }, current_balance: { amount, currency }, annual_interest_rate_percent: string, monthly_payment: { amount, currency }, next_payment_date: date, opened_at: date, expected_payoff_date: date | null, status: "active" | "paused" | "paid_off", balance_source: "manual", created_at: ISO8601, deleted_at: ISO8601 | null }`. `annual_interest_rate_percent` is a decimal string (`"24.99"`); the database stores the fraction (`0.2499`, ADR-0008). `balance_source` is always `"manual"` in Sprint 4 (`"linked_account"` arrives in Sprint 5).
+
+**`LoanPaymentResponse` Schema**: `{ id: UUID, loan_id: UUID, paid_at: date, amount: { amount, currency }, principal_portion: { amount, currency }, interest_portion: { amount, currency }, remaining_balance: { amount, currency }, source_account_id: UUID, recorded_by: UUID, ledger_status: "pending" | "ledgerized", linked_transaction_id: UUID | null, reversed_at: ISO8601 | null, reversed_by: UUID | null, reversal_transaction_id: UUID | null, idempotency_key: UUID, created_at: ISO8601 }`.
+
+**`RepaymentPlanResponse` Schema**: the requested strategy's `PlanSummary` (payoff date, total interest, `interest_saved` vs. baseline), the **baseline** summary (minimum payments only), per-loan `LoanPayoffSummary` in payoff order (incl. `negative_amortization: bool` and loans not paid off within 600 months), and monthly `MonthlyProjection` rows. All amounts are decimal strings in the plan currency (= family `home_currency`). Exact field names are pinned by `LN-32..45`.
+
+*Payment rules*: checked in this order — loan not deleted (`410 LOAN_DELETED`) and `Active` (`409 LOAN_NOT_ACTIVE`); payer account active, accessible and in the loan currency (`422 CURRENCY_MISMATCH`; cross-currency payments are Sprint 5); `principal_portion + interest_portion == amount` (`422 INVALID_PAYMENT_SPLIT`); `principal_portion ≤ current_balance` (`422 LOAN_OVERPAYMENT`). Idempotency follows §1 rule 3 (same contract as the ledger): replay with the same `(family_id, idempotency_key)` and payload → `200 OK`, different payload or caller → `409 IDEMPOTENCY_CONFLICT`. The ledger row (`kind = loan_payment`) is written asynchronously (ADR-0009); `POST /transactions` with `kind = loan_payment` stays `422`.
+
+*Reversal rules (stretch)*: only the latest non-reversed payment of the loan (`409 PAYMENT_NOT_LATEST`); already reversed → `409 PAYMENT_ALREADY_REVERSED`.
+
+*Plan rules*: `Paused` and deleted loans are excluded; loans in other currencies are converted at the latest stored rate, and any missing pair → `422 EXCHANGE_RATE_UNAVAILABLE` listing the pairs (rates arrive in Sprint 5); if nothing pays off within 600 months → `422 PLAN_HORIZON_EXCEEDED`.
+
+**Debt Planner Error Codes**: `400 INVALID_JSON`, `400` unknown field `linked_account_id` (until Sprint 5), `400 INVALID_CURSOR`, `400 INVALID_PAGE_LIMIT`, `403 INSUFFICIENT_ROLE`, `404` loan / loan kind / payment / payer account not found, `409 IDEMPOTENCY_CONFLICT`, `409 LOAN_NOT_ACTIVE`, `409 INVALID_STATUS_TRANSITION`, `409 CANNOT_MODIFY_SYSTEM_LOAN_KIND`, `409 PAYMENT_NOT_LATEST`, `409 PAYMENT_ALREADY_REVERSED`, `410 LOAN_DELETED`, `410` loan kind deleted, `422 CURRENCY_MISMATCH`, `422 INVALID_PAYMENT_SPLIT`, `422 LOAN_OVERPAYMENT`, `422 PLAN_HORIZON_EXCEEDED`, `422 EXCHANGE_RATE_UNAVAILABLE`, plus `422` value-object codes for `LoanName`, `LenderName`, `LoanKindName`, `AnnualInterestRate` and non-positive amounts. Exact codes for the unnamed `404`/`410`/VO cases are fixed with the B0 `DomainError` mapping.
 
 ### 2.6 Recurring Payments (Committed Obligations)
 ```http

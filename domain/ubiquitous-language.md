@@ -29,12 +29,19 @@ This document defines the official domain vocabulary, business rules, and calcul
 | **Discretionary Spending** | Budget & Limits | Flexible living expenses (groceries, dining, entertainment) bounded by monthly category envelope limits. |
 | **BudgetDraft** | Budget & Limits | A `MonthlyBudget` in `Draft` status, auto-created on the 1st of each month. The Owner reviews and adjusts envelope limits before approving. |
 | **True Disposable Surplus** | Debt Planner | The real disposable monthly savings available for debt acceleration after accounting for committed bills, loan debt service costs, and living expenses. |
-| **LoanKind** | Debt Planner | A categorization label for a loan. System-standard kinds (mortgage, car loan, student loan, etc.) apply to all families. Families may also create custom kinds in their own language. |
-| **LoanPayment** | Debt Planner | A child entity of `Loan` recording a single payment with its principal/interest split. Enforces `principal_portion + interest_portion == amount`. |
-| **DebtServiceCost** | Debt Planner | The true total monthly cost of servicing a loan: `monthly_payment + sum(linked_insurance_payments)`. Used in the True Disposable Surplus formula. |
-| **LinkedCreditCard** | Debt Planner | A `PaymentAccount(CreditCard)` explicitly linked to a `Loan` via `linked_account_id`. Spending on the card auto-increments the loan balance via EventBridge (`TransactionRecorded`). |
-| **Avalanche Strategy** | Debt Planner | Debt payoff method prioritizing loans by highest `annual_interest_rate` descending to minimize total interest paid. |
-| **Snowball Strategy** | Debt Planner | Debt payoff method prioritizing loans by lowest `current_balance` ascending for psychological momentum. |
+| **Loan** | Debt Planner | Aggregate root for one debt owed by the family. `principal`, currency and `opened_at` are immutable after creation; `current_balance` (≥ 0), `principal` and `monthly_payment` share the loan's currency. Status `Active ↔ Paused` by edit; `PaidOff` is entered only by a payment and left only by a `LoanPaymentReversal` (ADR-0008). |
+| **LoanKind** | Debt Planner | A categorization label for a loan. System-standard kinds (mortgage, car loan, student loan, etc.) apply to all families, are read-only and are seeded by the Rust seeder in `migrate_runner` with fixed UUIDs. Families may also create, rename and soft-delete custom kinds in their own language; their `code` is server-generated (ADR-0007). |
+| **AnnualInterestRate** | Debt Planner | A loan's yearly interest rate, stored as a **fraction** (`0.2499` = 24.99 %, range `0 ..= 9.999999`) and sent on the wire as a percent string (`annual_interest_rate_percent: "24.99"`). Converted with `Decimal` only, never floats (ADR-0008). |
+| **LoanPayment** | Debt Planner | A child entity of `Loan` recording a single payment from a payer account, with its principal/interest split. Enforces `principal_portion + interest_portion == amount` and `principal_portion ≤ current_balance`; the payer account currency must equal the loan currency. Ledgerized asynchronously as a `loan_payment` ledger row; "pending ledger" until then (ADR-0009). |
+| **LoanPaymentReversal** | Debt Planner | Undoing a wrong `LoanPayment`. Only the **latest** non-reversed payment of a loan can be reversed: the balance gets the principal back, `next_payment_date` is restored, a `PaidOff` loan reopens, and the ledger writes a standalone `Reversal` row (no corrected row). Sprint 4 stretch (ADR-0008, ADR-0009). |
+| **DebtServiceCost** | Debt Planner | The true total monthly cost of servicing a loan: `monthly_payment + sum(linked_insurance_payments)`. Used in the True Disposable Surplus formula and as each loan's minimum in the payoff engine. Linked obligations count as `0` until Sprint 5 (ADR-0010). |
+| **LinkedCreditCard** | Debt Planner | *(Sprint 5.)* A `PaymentAccount(CreditCard)` explicitly linked to a `Loan` via `linked_account_id`. The loan balance is **derived at read time** from the card's ledger balance (`max(0, −card.current_balance)`); there is no event-synced counter (ADR-0014, revision pending). |
+| **Avalanche Strategy** | Debt Planner | Debt payoff method that sends the `SnowflakePool` to the loan with the highest `AnnualInterestRate` first (ties: lower balance, then `loan_id`), minimizing total interest paid. |
+| **Snowball Strategy** | Debt Planner | Debt payoff method that sends the `SnowflakePool` to the loan with the lowest `current_balance` first (ties: higher rate, then `loan_id`), for psychological momentum. |
+| **SnowflakePool** | Debt Planner | The money available each simulated month beyond the minimums: `extra_budget` + the minimum payments freed by loans already paid off. It all goes to the strategy's current target loan. |
+| **Baseline** | Debt Planner | The minimum-only payoff run: every loan pays its minimum, no `extra_budget`, no rollover. `interest_saved = baseline_interest − strategy_interest`. |
+| **NegativeAmortization** | Debt Planner | A loan whose minimum payment is ≤ its monthly interest, so its balance never falls without extra money. The payoff engine flags it (`negative_amortization: true`) when it gets no extra in the plan. |
+| **RepaymentPlan** | Debt Planner | The output of the payoff engine for one strategy plus the baseline summary. Computed on demand in Sprint 4 and not stored; stored plans arrive in Sprint 5. |
 | **GoalContribution** | Future Planning | A child entity recording a single savings deposit toward a `SavingsGoal`. The goal's `current_saved` is computed as the sum of all its contributions. |
 | **ExchangeRate** | Infrastructure | A live rate record: `1 quote_currency = rate HomeDisplayCurrency`. Fetched daily from a pluggable provider (BNM by default). Every fetch is kept as history (`UNIQUE (base_currency, quote_currency, fetched_at)`); conversions use the latest `fetched_at` per pair. |
 
@@ -67,6 +74,8 @@ To calculate `MonthlyCommittedAmount`, non-monthly recurring payments are prorat
 - **Annual**: $\frac{\text{Amount}}{12}$
 
 ### 2.4 Loan Payoff & Payment Rollover
+Each simulated month, interest is `round_half_even(balance × rate / 12, 2)`, every active loan gets its minimum (capped at `balance + interest`), and the `SnowflakePool` goes to the target loan. `Paused` loans are excluded; the horizon is capped at 600 months.
+
 When Loan $L_1$ is paid off ($Balance = 0$):
 $$\text{Freed Payment} = \text{DebtServiceCost}(L_1) = \text{Minimum Payment}(L_1) + \sum_{\text{linked}} \text{Insurance}(L_1)$$
 $$\text{New Extra Budget for } L_2 = \text{Previous Extra Budget} + \text{Freed Payment}$$
@@ -79,7 +88,7 @@ $$\text{New Extra Budget for } L_2 = \text{Previous Extra Budget} + \text{Freed 
 2. **Currency Consistency**: Arithmetic operations between two `Money` values require matching `CurrencyCode`. Cross-currency math must explicitly convert via `ExchangeRate`.
 3. **Transfer & CashWithdrawal Invariant**: A `Transfer` or `CashWithdrawal` transaction must have both `source_account_id` and `destination_account_id` present and distinct; a `CashWithdrawal` additionally requires a non-cash source account and a `Cash` destination account.
 4. **Cross-Currency Dual-Amount Invariant**: Every transaction leg requires `PositiveMoney` (`> 0`). When source and destination account currencies differ on a `Transfer` or `CashWithdrawal`, `destination_amount` must be populated in the destination account's currency (and must be absent when currencies match).
-5. **LoanPayment Split Invariant**: For every `LoanPayment`, `principal_portion + interest_portion == amount`.
+5. **LoanPayment Split Invariant**: For every `LoanPayment`, `principal_portion + interest_portion == amount`, and (for unlinked loans) `principal_portion ≤ current_balance` of the loan before the payment.
 6. **Ledger Immutability Invariant**: No `UPDATE` or hard-`DELETE` of financial fields on `ledger_transactions`. Corrections use `TransactionAmendment` (`Reversal` + new corrected entry with `original.deleted_at = NULL`); `deleted_at` is set only by explicit transaction soft-deletion, at most once.
 7. **Budget Approval Invariant**: `BudgetEnvelope` limits are read-only once `MonthlyBudget.status == 'active'`. Only `Role::Owner` can approve a draft budget.
 8. **Soft-Delete Invariant**: Entity state changes must never physically erase business records (`deleted_at TIMESTAMPTZ NULL`).

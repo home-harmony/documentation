@@ -1,8 +1,9 @@
 # 0008. LoanPayment as Explicit Child Entity of the Loan Aggregate
 
-* **Status**: Accepted
-* **Date**: 2026-08-26
+* **Status**: Accepted (revised 2026-12-04 — typed IDs, VOs, rate as fraction, lifecycle, latest-only reversal; originally Accepted 2026-08-26) — see [Revision 2026-12-04](#revision-2026-12-04--sprint-4-phase-0)
+* **Date**: 2026-08-26 (revised 2026-12-04)
 * **Deciders**: Dmitri Astafiev
+* **Related**: [ADR-0023](0023-domain-crate-bounded-context-modules.md), [`sprint_4_plan.md`](../roadmap/sprint-4/sprint_4_plan.md) (`S4-P0-5`, `S4-P0-8`, `S4-P0-9`, `S4-P0-15`, `S4-P0-18`), [`sprint_4_decisions.md`](../roadmap/sprint-4/sprint_4_decisions.md)
 
 ## Context and Problem Statement
 
@@ -150,3 +151,38 @@ impl Loan {
 * `LoanPayment` instances must never be constructed directly outside of `Loan::record_payment`.
 * `principal_portion + interest_portion == amount` is non-negotiable and must be verified before emitting `LoanPaymentRecorded`.
 * The `debt_loan_payments` table row must strictly map to the `LoanPayment` entity structure.
+
+---
+
+## Revision 2026-12-04 — Sprint 4 Phase 0
+
+*Accepted by the human on 2026-12-04.*
+
+**Revision context.** The sample code above predates the project's typed-ID, value-object and clock conventions and the ADR-0023 module layout. It uses raw `Uuid::new_v4()` for payments, plain `Money` for every amount, `Utc::now()` inside the aggregate, and has no overpayment check, no lifecycle rules and no way to undo a payment. Separately, `debt_loans.annual_interest_rate NUMERIC(8,6)` read as a percent caps APR at 99.999999 %, too low for the payday loans that motivated ADR-0007. Decisions `S4-P0-5`, `-8`, `-9`, `-15` (B) and `-18`, taken by the human on 2026-12-04, resolve this. The decision itself (`LoanPayment` as a child entity of `Loan`) is unchanged; the sample code above is illustrative only and is superseded by the rules below.
+
+### Changes
+
+1. **Location.** `Loan` and its `LoanPayment` child live in `domain/src/debt/loan.rs` ([ADR-0023](0023-domain-crate-bounded-context-modules.md)), not `entities/loan_payment.rs`.
+2. **Typed IDs** (already in `shared_kernel::ids`): `LoanId` (UUID v4), `LoanPaymentId` (UUID v7, keyset-paginated), `FamilyId`, `AccountId`, `MemberId`. No raw `Uuid` in domain signatures.
+3. **Money types.** `Loan.principal`, `Loan.monthly_payment`: `PositiveMoney`; `Loan.current_balance`: `Money` (≥ 0); all three in the loan's currency. `LoanPayment.amount`: `PositiveMoney`; `principal_portion`, `interest_portion`, `remaining_balance`: `Money` (≥ 0).
+4. **Interest rate.** `AnnualInterestRate` VO stored as a **fraction** (`0.2499` = 24.99 %), range `0 ..= 9.999999`, which fits the existing `NUMERIC(8,6)` column. The API carries it as a percent string `annual_interest_rate_percent: "24.99"`; conversion uses `Decimal` only.
+5. **Injected clock.** `Loan::record_payment_at(…, now)` takes the time; the aggregate never calls `Utc::now()`.
+6. **Payment invariants**, checked in this order before any state change:
+   - loan not deleted (`410 LOAN_DELETED`) and `Active` (`409 LOAN_NOT_ACTIVE`);
+   - payer account currency = loan currency (`422 CURRENCY_MISMATCH`; cross-currency payments are a Sprint 5 item, `S4-P0-4`);
+   - `principal_portion + interest_portion == amount` (`422 INVALID_PAYMENT_SPLIT`, existing `DomainError::InvalidPaymentSplit`);
+   - `principal_portion ≤ current_balance` (`422 LOAN_OVERPAYMENT`).
+7. **Payment effects.** `current_balance -= principal_portion`; `prev_next_payment_date` stores the current `next_payment_date`, which then advances one month at a time while it is `≤ paid_at`; balance `0` → status `PaidOff` + `LoanPaidOff`.
+8. **New `LoanPayment` fields** (written into `create_debt_loan_payments.sql` in place, `S4-P0-15` B): `source_account_id` (payer, required), `recorded_by` (member, required), `prev_next_payment_date` (required), `reversed_at`, `reversed_by`, `reversal_transaction_id` (optional).
+9. **`LoanPaymentRecorded`** carries `recorded_by`, `source_account_id`, `destination_account_id` (always `None` until Sprint 5) and `paid_at` in addition to the original fields.
+10. **Loan lifecycle** (`S4-P0-9`). Immutable after create: `principal`, currency, `opened_at`. Editable: name, lender, kind, rate, monthly payment, next / expected payoff dates, status. Status changes by edit only `Active ↔ Paused`; `PaidOff` is entered only by a payment and left only by a reversal (`409 INVALID_STATUS_TRANSITION`).
+11. **Reversal** (`S4-P0-5`; implementation is Sprint 4 stretch). `Loan::reverse_latest_payment_at` undoes **only the latest non-reversed payment**, so every earlier `remaining_balance` stays valid: `current_balance += principal_portion`, `next_payment_date = prev_next_payment_date`, `PaidOff → Active`, set `reversed_at` / `reversed_by`, emit `LoanPaymentReversed`. Otherwise `409 PAYMENT_NOT_LATEST` / `409 PAYMENT_ALREADY_REVERSED`.
+12. **Linked credit-card loans** (`S4-P0-18`, Sprint 5; detail in the ADR-0014 revision): a payment is `principal_portion = amount`, `interest_portion = 0`, no overpayment check, no automatic `PaidOff`.
+
+### Superseded clauses
+
+| Original text | Replaced by |
+| :--- | :--- |
+| Sample struct and `record_payment` method | Changes 1–9 |
+| Compliance "`LoanPayment` instances must never be constructed directly outside of `Loan::record_payment`" | … outside `Loan::record_payment_at`; a payment is reversed only through `Loan::reverse_latest_payment_at` |
+| Positive consequence "status transitions (`Active` -> `PaidOff`)" | Change 10 and 11 (full lifecycle) |

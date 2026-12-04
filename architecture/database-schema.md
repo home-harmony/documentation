@@ -168,6 +168,8 @@ CREATE TABLE debt_loan_kinds (
 );
 ```
 
+*Sprint 4 (planned, B0 — ADR-0007 rev. 2026-12-04)*: system kinds (`family_id IS NULL`, `is_system = true`) are **not** inserted by a migration (migrations stay DDL-only). The idempotent Rust seeder in `infrastructure/src/db/seed.rs`, run by `migrate_runner`, inserts them with deterministic UUIDs (`Uuid::from_u128` constants) and `ON CONFLICT (id) DO NOTHING`, the same mechanism as the system `ledger_categories`. Family kind `code` is server-generated (`custom_` + 12 hex chars).
+
 #### `debt_loans`
 ```sql
 CREATE TABLE debt_loans (
@@ -181,7 +183,7 @@ CREATE TABLE debt_loans (
   principal_currency    CHAR(3)       NOT NULL,
   balance_value         NUMERIC(19,4) NOT NULL,
   balance_currency      CHAR(3)       NOT NULL,
-  annual_interest_rate  NUMERIC(8,6)  NOT NULL,
+  annual_interest_rate  NUMERIC(8,6)  NOT NULL, -- FRACTION, not percent: 0.2499 = 24.99 %, max 9.999999 (Sprint 4 semantics, ADR-0008 rev.)
   monthly_payment_value NUMERIC(19,4) NOT NULL,
   monthly_payment_curr  CHAR(3)       NOT NULL,
   next_payment_date     DATE          NOT NULL,
@@ -210,11 +212,21 @@ CREATE TABLE debt_loan_payments (
   linked_transaction_id UUID,
   created_at            TIMESTAMPTZ   NOT NULL DEFAULT now(),
   idempotency_key       UUID          NOT NULL,
+  source_account_id       UUID        NOT NULL, -- Sprint 4 (planned, B0): payer account
+  recorded_by             UUID        NOT NULL, -- Sprint 4 (planned, B0): member who recorded the payment
+  prev_next_payment_date  DATE        NOT NULL, -- Sprint 4 (planned, B0): restored by a reversal
+  reversed_at             TIMESTAMPTZ,          -- Sprint 4 (planned, B0): set by a reversal
+  reversed_by             UUID,                 -- Sprint 4 (planned, B0)
+  reversal_transaction_id UUID,                 -- Sprint 4 (planned, B0): set when the ledger Reversal row exists
   UNIQUE (family_id, idempotency_key),
   FOREIGN KEY (family_id, loan_id) REFERENCES debt_loans(family_id, id),
-  FOREIGN KEY (family_id, linked_transaction_id) REFERENCES ledger_transactions(family_id, id)
+  FOREIGN KEY (family_id, linked_transaction_id) REFERENCES ledger_transactions(family_id, id),
+  FOREIGN KEY (family_id, source_account_id) REFERENCES payment_accounts(family_id, id),         -- Sprint 4 (planned, B0)
+  FOREIGN KEY (family_id, reversal_transaction_id) REFERENCES ledger_transactions(family_id, id) -- Sprint 4 (planned, B0)
 );
 ```
+
+*Sprint 4 (planned, B0 — `S4-P0-15` = B)*: the six marked columns and two FKs are written **into the original** `20260616000010_create_debt_loan_payments.sql`, not added by new migration files, so the migration count stays **47**. `NOT NULL` works because the table is created fresh (DSQL has no `ALTER COLUMN … SET NOT NULL`). B0 re-creates the dev schema with the documented procedure ([`aws-deployment-and-teardown.md` §4.4](../deployment/aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-2-environment-to-sprint-3)). Until this lands, the migration file matches the table without the marked lines.
 
 #### `debt_repayment_plans`
 ```sql
@@ -230,6 +242,8 @@ CREATE TABLE debt_repayment_plans (
   projection            JSONB         NOT NULL   -- JSON serialized Vec<MonthlyProjection>
 );
 ```
+
+*Unused in Sprint 4*: repayment plans are computed on demand by `POST /loans/repayment-plan/generate` and not stored (`S4-P0-13` B). Stored plans (`portfolio_hash`, `plan_currency`, `is_stale`) are Sprint 5.
 
 ---
 
