@@ -134,6 +134,14 @@ Amazon Aurora DSQL uses lock-free Optimistic Concurrency Control (OCC) rather th
 * **Mechanism**: Executing `SELECT ... FOR UPDATE` inside a read–write transaction includes the selected rows in Aurora DSQL's OCC read-dependency/write-set tracking without blocking concurrent transactions or creating deadlocks. If another transaction modifies overlapping keys before commit, Aurora DSQL rejects the losing commit with `SQLSTATE 40001` (`OC000`).
 * **FamilyLedger Requirement**: Aggregate mutations (such as `DsqlFamilyRepository::update`) must acquire `SELECT ... FROM <root_table> WHERE id = $1 FOR UPDATE`, reload current state, re-evaluate pure domain invariants, and write only changed rows **all inside the same `retry_on_occ` transaction**, so any `40001` retry re-reads fresh state and re-runs domain checks cleanly.
 
+### 3.5 Watermarked Projections (lock-free snapshot vs. late writes)
+
+A projection that reads "all rows up to time T" (such as `AccountBalanceSnapshot`, ADR-0006) can't rely on predicate locking. DSQL detects conflicts per row, so a concurrent insert that matches the projection's `WHERE` clause (a phantom) causes no conflict. FamilyLedger avoids locks entirely with a **watermark**:
+
+* **Mechanism**: The projection writer sets `as_of = now − WATERMARK_LAG` and includes only rows with `created_at <= as_of` (and treats `deleted_at <= as_of` as deleted). With `WATERMARK_LAG` (6 minutes) greater than DSQL's **5-minute maximum transaction duration** plus clock skew, every row the watermark covers has already committed (so the writer sees it) or has failed. Rows still in flight have `created_at > as_of`, and the reader adds them on top of the projection.
+* **Requirements**: (W1) `created_at` / `deleted_at` are taken inside the OCC attempt that commits (re-taken on every `retry_on_occ` retry). (W2) They never change after commit; `deleted_at` is set at most once (`UPDATE … WHERE deleted_at IS NULL`).
+* **Reads**: The projection row and its "since `as_of`" correction sums must be read in **one** `BEGIN READ ONLY` transaction, so both come from the same snapshot.
+
 ---
 
 ## 4. Primary Key Strategy: UUID v4 vs. UUID v7 (RFC 9562)

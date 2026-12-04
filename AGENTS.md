@@ -13,6 +13,7 @@
 4. [`domain/bounded-contexts.md`](./domain/bounded-contexts.md) — 9 bounded contexts & aggregate boundaries
 5. [`architecture/system-overview.md`](./architecture/system-overview.md) & [`architecture/api-design.md`](./architecture/api-design.md)
 6. [`ai-development-guide.md`](./ai-development-guide.md) — developer playbook for using skills per task type
+7. [`deployment/README.md`](./deployment/README.md) — AWS deployment hub (only when deploying, upgrading or tearing down)
 
 When working in Rust code or migrations, also read [`../backend/AGENTS.md`](../backend/AGENTS.md). When working in the Angular SPA, also read [`../frontend-web/AGENTS.md`](../frontend-web/AGENTS.md).
 

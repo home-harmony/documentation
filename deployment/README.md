@@ -1,0 +1,73 @@
+# Deployment Hub — FamilyLedger on AWS
+
+Start here to deploy, update or tear down HomeHarmony / FamilyLedger (backend **and** frontend) on AWS.
+
+> **Repositories.** The system lives in three separate Git repositories — `backend/`, `frontend-web/` and `documentation/` ([ADR-0004](../decisions/0004-multi-repo-organization.md)). Clone them **side by side**. All links and commands in the runbooks are relative to your clones; no absolute paths or OS-specific locations are required.
+>
+> | Repo | What it owns for deployment |
+> | :--- | :--- |
+> | `backend/` | SAM templates & configs (`infrastructure/sam/`), Rust Lambdas, SQL migrations |
+> | `frontend-web/` | Angular SPA built and uploaded to S3 + CloudFront |
+> | `documentation/` (this one) | The runbooks below |
+
+---
+
+## 1. Which runbook do I need?
+
+| Situation | Go to |
+| :--- | :--- |
+| **First deployment** of a new environment (`dev` / `staging` / `prod`) | [`aws-deployment-and-teardown.md` §2–§3](./aws-deployment-and-teardown.md) |
+| **Routine redeploy** of backend services or the SPA | [`aws-deployment-and-teardown.md` §4.1 / §4.1B](./aws-deployment-and-teardown.md#41-routine-backend-service-deployments-services-stack-only) |
+| **New SQL migrations** | [`aws-deployment-and-teardown.md` §4.2](./aws-deployment-and-teardown.md#42-applying-new-schema-migrations) |
+| **Upgrade an existing Sprint 2 (or early Sprint 3) environment to Sprint 3** (one-time schema recreate; adds `accounts_service`, `ledger_service`, `snapshot_worker` + SQS/DLQ/schedules, 47 migrations, extra DB `GRANT`) | [`aws-deployment-and-teardown.md` §4.4](./aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-2-environment-to-sprint-3) |
+| **Verify a live deployment** (test users, API script, browser checklist) | [`smoke-tests.md`](./smoke-tests.md) |
+| **Recreate stacks** but keep the database | [`aws-deployment-and-teardown.md` §4.5](./aws-deployment-and-teardown.md#45-clean-3-stack-recreation-preserving-existing-aurora-dsql-cluster) |
+| **Delete everything** (`$0.00` leftovers) | [`aws-deployment-and-teardown.md` §5](./aws-deployment-and-teardown.md#5-complete-teardown-zero-leftover-resources--000-guarantee) |
+| Something failed | [`aws-deployment-and-teardown.md` §4.6](./aws-deployment-and-teardown.md#46-observability--common-pitfalls) |
+
+The main runbook, [`aws-deployment-and-teardown.md`](./aws-deployment-and-teardown.md), is the **single source of truth** for deploying and operating the system; [`smoke-tests.md`](./smoke-tests.md) verifies the result. Every command is given for PowerShell and for Bash/Zsh.
+
+---
+
+## 2. What you are deploying (one minute overview)
+
+One Aurora DSQL cluster plus three SAM stacks, deployed in dependency order (`services` depends on `core` and `data`):
+
+| # | Step | Repo | Result |
+| :--- | :--- | :--- | :--- |
+| 1 | Create the Aurora DSQL cluster (AWS CLI) | — | Database endpoint |
+| 2 | Deploy `familyledger-core-{env}` | `backend/` | Cognito, S3 SPA bucket, CloudFront |
+| 3 | Deploy `familyledger-data-{env}` | `backend/` | EventBridge bus, IAM roles, `migrate` Lambda |
+| 4 | Invoke the `migrate` Lambda | `backend/` | Schema + seed data (47 migrations on a fresh cluster) |
+| 5 | Create the least-privilege `familyledger_app` DB role | — | Runtime DB access for the service Lambdas |
+| 6 | Deploy `familyledger-services-{env}` | `backend/` | HTTP API Gateway + `family`, `accounts`, `ledger` Lambdas, and the `snapshot_worker` Lambda with its SQS queue + DLQ, EventBridge rule and nightly / month-end schedules |
+| 7 | Copy stack outputs into your local `.env.{env}` and smoke-check the API | `backend/` | API URL, Cognito IDs |
+| 8 | Build the SPA and upload it to S3, invalidate CloudFront | `frontend-web/` | Live web app |
+
+Order matters: the frontend (step 8) needs outputs from steps 2 and 6.
+
+---
+
+## 3. Prerequisites
+
+- **AWS**: CLI v2 configured (`aws sts get-caller-identity` works), SAM CLI, and the deployer IAM permissions from [§2.2](./aws-deployment-and-teardown.md#22-deployer-iam-permissions).
+- **Backend toolchain**: Rust, `cargo-lambda`, `zig` (ARM64 cross-compile), Docker (integration tests and, optionally, `psql`).
+- **Frontend toolchain**: Node.js ≥ 22 and pnpm.
+- **Shell**: every command is given in **PowerShell 7+** (`pwsh`, runs on Windows, macOS and Linux) and in **Bash / Zsh**. Bash scripts in the smoke tests also need `curl` and `jq`. Conventions: [§2.1](./aws-deployment-and-teardown.md#21-local-toolchain-backend--frontend).
+
+Never commit real AWS account IDs, Cognito client IDs or API URLs. Keep them in untracked `.env.{env}` files and generated environment files (see the [`backend`](../../backend/README.md) and [`frontend-web`](../../frontend-web/README.md) READMEs).
+
+---
+
+## 4. Before you deploy: verify locally
+
+Run the post-pull checklist ([§3A](./aws-deployment-and-teardown.md#3a-post-pull-verification-checklist-machine-with-docker-aws-sam-cli--cargo-lambda)): Rust lints and tests, Docker integration tests, `sam validate --lint`, ARM64 builds and the SPA build.
+
+---
+
+## 5. Related references
+
+- SAM templates and per-stack notes: [`backend/infrastructure/sam/README.md`](../../backend/infrastructure/sam/README.md)
+- Architecture and resource inventory: [`../architecture/system-overview.md`](../architecture/system-overview.md)
+- Aurora DSQL constraints: [`../architecture/aurora-dsql.md`](../architecture/aurora-dsql.md)
+- Why Kinesis was removed / event publishing: [ADR-0017](../decisions/0017-cdc-and-event-publishing-strategies.md)

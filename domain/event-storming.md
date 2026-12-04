@@ -30,16 +30,16 @@ sequenceDiagram
 
 | Domain Event | Originating Context | Trigger Condition | Downstream Consumers & Side-Effects |
 | :--- | :--- | :--- | :--- |
-| `FamilyCreated` | Identity & Family | User creates workspace | Seeds default ledger categories |
+| `FamilyCreated` | Identity & Family | User creates workspace | Workspace audit log *(system default `ledger_categories` use shared global `family_id IS NULL` rows seeded idempotently by `migrate_runner`)* |
 | `MemberInvited` | Identity & Family | Owner creates invite token | Delivers invite link / audit log |
 | `MemberJoined` | Identity & Family | Workspace created (`Owner`) or invite accepted | Refreshes family member cache |
 | `MemberRoleChanged` | Identity & Family | Owner modifies role/permissions | Updates active authorization cache |
 | `MemberRemoved` | Identity & Family | Member soft-deleted | Revokes active sessions |
-| `AccountRegistered` | Payment Cards & Accounts | New account added | Initializes account balance tracking |
-| `AccountBalanceSnapshotted` | Payment Cards & Accounts | Month-end EventBridge Scheduler | Computes and stores closing balance in `account_balance_snapshots` |
-| `TransactionRecorded` | Ledger Core | Expense/Income/Transfer recorded | Triggers budget threshold checks & linked credit card loan sync |
-| `TransactionReversed` | Ledger Core | `POST /transactions/{id}/amend` | Reverses prior transaction effect; links new corrected entry via `amendment_of_id` |
-| `TransactionDeleted` | Ledger Core | Soft-delete transaction | Reverses balance/envelope impact |
+| `AccountRegistered` | Payment Cards & Accounts | New account added (`POST /accounts`) | Carries `{ family_id, account_id, owner_member_id, kind, currency, occurred_at }`; initializes account tracking *(account metadata updates/deletes emit 0 events)* |
+| `AccountBalanceSnapshotted` | Payment Cards & Accounts | Month-end close, event-driven `SnapshotRebuild`, or nightly sweep (`snapshot_worker`) | Carries `{ family_id, account_id, snapshot_id (persisted id), year_month, closing_balance, as_of, occurred_at }` after idempotent upsert in `account_balance_snapshots`; one event per upserted month |
+| `TransactionRecorded` | Ledger Core | `Income`/`Expense`/`Transfer`/`CashWithdrawal` recorded or amended (`Corrected` entry) | Carries `{ family_id, transaction_id, recorded_by, kind, amount, destination_amount, source_account_id, destination_account_id, category_id, amendment_of_id, occurred_at }`; triggers budget threshold checks, linked credit card loan sync, and a `SnapshotRebuild` from `year_month(occurred_at)` when that month is already snapshotted (`0` events on idempotent replay) |
+| `TransactionReversed` | Ledger Core | `POST /transactions/{id}/amend` | Carries `{ family_id, reversal_transaction_id, corrected_transaction_id, amendment_of_id, original_kind, category_id, source_account_id, destination_account_id, amount, destination_amount, original_occurred_at, corrected_occurred_at, reversed_by, occurred_at }` (`occurred_at` = Reversal business date = `original_occurred_at`) alongside `TransactionRecorded` for the corrected entry; `snapshot_worker` rebuilds touched accounts from `min(year_month(original_occurred_at), year_month(corrected_occurred_at))` |
+| `TransactionDeleted` | Ledger Core | `DELETE /transactions/{id}` soft-delete (first time only) | Carries `{ family_id, transaction_id, kind, amount, destination_amount, category_id, source_account_id, destination_account_id, original_occurred_at, deleted_by, occurred_at }` (`occurred_at` = deletion time); reverses downstream budget/loan projections in month `original_occurred_at`; `snapshot_worker` rebuilds from that month |
 | `RecurringPaymentRegistered` | Recurring Payments | New bill/subscription added | Recalculates total committed obligations; pre-seeds draft budget envelopes |
 | `RecurringPaymentRecorded` | Recurring Payments | Bill paid | Advances `next_due_date` by frequency; links to ledger transaction |
 | `RecurringPaymentMissed` | Recurring Payments | Due date passed +1 day | Triggers push notification reminder |
@@ -64,6 +64,7 @@ sequenceDiagram
 2. **Idempotent Consumers**: All downstream consumers must handle duplicate event delivery safely using unique entity `idempotency_key` constraints or deterministic deduplication keys (`event_id` / `payment_id` / `transaction_id`).
 3. **Soft-Delete Payload Preservation**: Business entities MUST be soft-deleted (`deleted_at TIMESTAMPTZ`) rather than physically erased so downstream consumers and audit trails always retain full historical context.
 4. **Loan Payment Filtering**: Event handlers syncing credit card loan balances must ignore `TransactionRecorded` events where `kind IN ('loan_payment', 'reversal')` to prevent double-decrementing or looping balance updates.
+5. **Snapshot Worker Ordering**: `snapshot_worker` consumes ledger events via Standard SQS + DLQ (5s batching window, partial batch failures). Because each rebuild recomputes from the full ledger, duplicate or out-of-order delivery is harmless; lost events are repaired by the nightly sweep (ADR-0006).
 
 ---
 

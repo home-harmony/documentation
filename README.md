@@ -5,6 +5,8 @@ Welcome to the central documentation repository for **HomeHarmony** (`FamilyLedg
 > 🇷🇺 **Для пользователей и членов семьи**: Описание проекта простыми словами на русском языке доступно в файле **[README.ru.md](README.ru.md)**.
 > 🤖 **AI IDE Setup**: Because `documentation/`, `backend/`, and `frontend-web/` are separate Git repositories ([ADR-0004](decisions/0004-multi-repo-organization.md)), open the active folders together as a **multi-root workspace** (not the parent `home-harmony/` folder) so `AGENTS.md` and `.agents/skills.json` auto-discover cleanly.
 
+> ☁️ **Want to deploy to AWS (backend + frontend)?** Start at the **[Deployment Hub](deployment/README.md)**.
+
 ---
 
 ## 📚 Documentation Index
@@ -18,9 +20,8 @@ documentation/
 ├── .ai/                               # Cross-repo AI context, governance rules & 3 shared skills
 ├── architecture/
 │   ├── system-overview.md             # Cloud architecture, AWS services & EventBridge domain events
-│   ├── aws-deployment-and-teardown.md # End-to-end AWS bootstrap, clean recreation & teardown runbook
 │   ├── aurora-dsql.md                 # Aurora DSQL constraints, OCC, IAM & migration rules
-│   ├── database-schema.md             # Complete DDL table (18) & async index (18) catalog
+│   ├── database-schema.md             # Complete DDL table (18) & async index (20) catalog
 │   ├── kinesis-cdc-streaming.md       # Event publishing analysis & Kinesis removal rationale (ADR-0017)
 │   ├── api-design.md                  # REST API routes, multi-family X-Family-Id & role permissions
 │   └── ai-native-platform-rethinking.md # Phased AI-native & SDUI architecture specification
@@ -60,12 +61,12 @@ documentation/
 ├── roadmap/
 │   ├── business-plan.md               # MVP problem, solution, multi-currency scope & cost model
 │   ├── sprint-roadmap.md              # S1-S7 execution roadmap (34+ migrations, ~15 weeks)
-│   ├── sprint-1/sprint_1_summary.md   # Sprint 1 completion summary (AWS, Rust, 34 migrations)
-│   └── sprint-2/
-│       ├── sprint_2_plan.md           # Sprint 2 backend vertical-slice plan (Identity, Auth, Option B2 SAM)
-│       ├── sprint_2_ui_plan.md        # Sprint 2 UI vertical-slice plan (Angular SPA, spartan/ui, PKCE, EN/RU)
-│       ├── sprint_2_review_fix_plan.md # Sprint 2 two-axis review remediation plan & tracker
-│       └── aws-deployment-guide.md    # Sprint 2 AWS upgrade, DSQL role bootstrap & smoke-test guide
+│   └── sprint-3/                      # Active sprint: plan, Phase 1 review fix plan, Option C plan
+│
+├── deployment/
+│   ├── README.md                      # ☁️ Deployment hub: which runbook, 8-step overview, prerequisites
+│   ├── aws-deployment-and-teardown.md # Authoritative bootstrap, day-2, recreation & teardown runbook
+│   └── smoke-tests.md                 # Live verification: test users, API script, browser checklist
 │
 └── testing/
     └── testing-strategy.md            # Test pyramid: Unit, Testcontainers PG, Axum, Spec Traceability
@@ -76,17 +77,18 @@ documentation/
 ## 🚀 Quick Navigation
 
 ### ☁️ AWS Bootstrap, Operations & Teardown
-* **[AWS Deployment, Operations & Teardown Guide](architecture/aws-deployment-and-teardown.md)** — Authoritative Option B2 (3-stack DAG) product runbook for bootstrapping, day-2 service & migration deployments, clean recreation, and complete teardown across `dev` / `staging` / `prod`.
-* **[Sprint 2 AWS Deployment & Verification Guide](roadmap/sprint-2/aws-deployment-guide.md)** — Focused PowerShell upgrade runbook for deploying Sprint 2 (`family_service`, `36` migrations, `familyledger_app` role bootstrap, live Cognito + `X-Family-Id` smoke tests).
-* **[Sprint 1 Completion Summary](roadmap/sprint-1/sprint_1_summary.md)** — Delivered AWS infrastructure, Rust workspace, 34 Aurora DSQL migrations, and spec-driven governance.
-* **[Sprint 2 Execution Plan (Backend)](roadmap/sprint-2/sprint_2_plan.md)** & **[Sprint 2 UI Plan (Angular SPA)](roadmap/sprint-2/sprint_2_ui_plan.md)** — Vertical-slice plans for `family_service` (Option B2 SAM) and the Angular Web SPA (`spartan/ui`, Cognito PKCE, EN/RU).
+* **[Deployment Hub](deployment/README.md)** — **Start here.** Which runbook to use, 8-step overview of backend + frontend deployment, prerequisites, Windows/macOS/Linux shell notes.
+* **[AWS Deployment, Operations & Teardown Guide](deployment/aws-deployment-and-teardown.md)** — Authoritative Option B2 (3-stack DAG) product runbook for bootstrapping, day-2 service & migration deployments, clean recreation, and complete teardown across `dev` / `staging` / `prod`.
+* **[Live Smoke Tests](deployment/smoke-tests.md)** — Cognito test users, end-to-end API verification script (PowerShell and Bash), and browser/CSP checklist.
+* **[Sprint Roadmap (S1–S7)](roadmap/sprint-roadmap.md)** — What each sprint delivers; Sprints 1–2 are complete.
+* **[Sprint 3 Execution Plan (3-Phase)](roadmap/sprint-3/sprint_3_plan.md)** — Phase 0 (Domain, Use Cases & Event Storming Review), Phase 1 (`accounts_service` & `ledger_service`), and Phase 2 (Angular SPA `features/accounts` & `features/ledger`).
 
 ### 🏛️ Architecture & Domain Model
 * **[System Architecture Overview](architecture/system-overview.md)** — Serverless topology, microservices inventory, and scheduled EventBridge flows.
 * **[Ubiquitous Language & Invariants](domain/ubiquitous-language.md)** — Canonical glossary, financial formulas (`True Disposable Surplus`, `DebtServiceCost`), and 10 non-negotiable domain invariants.
 * **[Bounded Contexts & Aggregates](domain/bounded-contexts.md)** — The 9 DDD bounded contexts and aggregate boundaries.
 * **[REST API Design](architecture/api-design.md)** — Endpoints, `X-Family-Id` multi-family tenancy, role permission matrix, and RFC 9457 error contracts.
-* **[Database Schema Catalog](architecture/database-schema.md)** — All 18 Aurora DSQL tables and 18 asynchronous indexes (`CREATE INDEX ASYNC`).
+* **[Database Schema Catalog](architecture/database-schema.md)** — All 18 Aurora DSQL tables and 20 asynchronous indexes (`CREATE INDEX ASYNC`).
 * **[Aurora DSQL Guide & Release Tracker](architecture/aurora-dsql.md)** — Architectural constraints, UUID v4/v7 strategy, OCC/read-only patterns, and [official Aurora DSQL release notes](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/release-notes.html) tracking.
 
 ### 🤖 AI-First & Spec-Driven Workflow

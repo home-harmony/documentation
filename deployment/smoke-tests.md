@@ -1,0 +1,321 @@
+# Live Smoke Tests — FamilyLedger on AWS
+
+Run these after a [first deployment](./aws-deployment-and-teardown.md#3-clean-end-to-end-bootstrap-from-zero-to-working-system), after an [upgrade](./aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-2-environment-to-sprint-3), or any time you want to prove a live `dev` environment works end to end. They need the session variables from the main runbook (`ENV`, `REGION`, `ACCOUNT_ID`, `USER_POOL_ID`, `CLIENT_ID`, `API_URL`, `CLOUDFRONT_URL`) — [Step 7](./aws-deployment-and-teardown.md#step-7-synchronize-all-3-stack-outputs-to-backendenvenv--smoke-check) shows how to load them. Every section has **PowerShell 7+** and **Bash / Zsh** versions (Bash needs `curl` and `jq`).
+
+> [!IMPORTANT]
+> **Send the Cognito `IdToken`, not the `AccessToken`.** `FamilyLedgerApi` validates `aud = CognitoWebAppClientId`, which Cognito puts only in the ID token (with `email_verified = true`). An access token fails at API Gateway with `401 Unauthorized`.
+
+---
+
+## 1. Obtain test `IdToken`s
+
+The production Cognito client enables only `ALLOW_USER_SRP_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH`, so pick one:
+
+- **Option A — no client changes (Hosted UI):** create the users (first two commands below), open
+  `https://familyledger-<ENV>-<ACCOUNT_ID>.auth.<REGION>.amazoncognito.com/login?client_id=<CLIENT_ID>&response_type=code&scope=openid+email+profile&redirect_uri=http://localhost:4200/auth/callback`,
+  sign in, copy `code` from the redirect URL, and exchange it at `…/oauth2/token` (`grant_type=authorization_code`, form-encoded). Use the returned `id_token`. Repeat in a private window for the second user.
+- **Option B — fast CLI flow (dev only):** temporarily enable `ADMIN_USER_PASSWORD_AUTH`, fetch tokens, and **revert immediately**:
+
+<details open>
+<summary><strong>PowerShell</strong></summary>
+
+```powershell
+$TEST_PASS = "HomeHarmony#Dev2026"
+foreach ($u in "smoke-alice@example.com", "smoke-bob@example.com") {
+  aws cognito-idp admin-create-user --user-pool-id $USER_POOL_ID --username $u --user-attributes Name=email,Value=$u Name=email_verified,Value=true --message-action SUPPRESS --region $REGION
+  aws cognito-idp admin-set-user-password --user-pool-id $USER_POOL_ID --username $u --password $TEST_PASS --permanent --region $REGION
+}
+
+# Temporarily allow ADMIN_USER_PASSWORD_AUTH
+aws cognito-idp update-user-pool-client --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID `
+  --explicit-auth-flows ALLOW_ADMIN_USER_PASSWORD_AUTH ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH `
+  --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile `
+  --callback-urls "http://localhost:4200/auth/callback" --logout-urls "http://localhost:4200/auth/logout" --region $REGION
+
+function Get-IdToken($user) {
+  aws cognito-idp admin-initiate-auth --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID `
+    --auth-flow ADMIN_USER_PASSWORD_AUTH --auth-parameters "USERNAME=$user,PASSWORD=$TEST_PASS" `
+    --region $REGION --query "AuthenticationResult.IdToken" --output text
+}
+$ALICE_TOKEN = Get-IdToken "smoke-alice@example.com"
+$BOB_TOKEN   = Get-IdToken "smoke-bob@example.com"
+
+# Revert to production auth flows
+aws cognito-idp update-user-pool-client --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID `
+  --explicit-auth-flows ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH `
+  --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile `
+  --callback-urls "http://localhost:4200/auth/callback" --logout-urls "http://localhost:4200/auth/logout" --region $REGION
+```
+
+</details>
+
+<details>
+<summary><strong>Bash / Zsh</strong></summary>
+
+```bash
+TEST_PASS="HomeHarmony#Dev2026"
+for u in smoke-alice@example.com smoke-bob@example.com; do
+  aws cognito-idp admin-create-user --user-pool-id "$USER_POOL_ID" --username "$u" \
+    --user-attributes Name=email,Value="$u" Name=email_verified,Value=true --message-action SUPPRESS --region "$REGION"
+  aws cognito-idp admin-set-user-password --user-pool-id "$USER_POOL_ID" --username "$u" \
+    --password "$TEST_PASS" --permanent --region "$REGION"
+done
+
+# Temporarily allow ADMIN_USER_PASSWORD_AUTH
+aws cognito-idp update-user-pool-client --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
+  --explicit-auth-flows ALLOW_ADMIN_USER_PASSWORD_AUTH ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH \
+  --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile \
+  --callback-urls "http://localhost:4200/auth/callback" --logout-urls "http://localhost:4200/auth/logout" --region "$REGION"
+
+get_id_token() {
+  aws cognito-idp admin-initiate-auth --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
+    --auth-flow ADMIN_USER_PASSWORD_AUTH --auth-parameters "USERNAME=$1,PASSWORD=$TEST_PASS" \
+    --region "$REGION" --query "AuthenticationResult.IdToken" --output text
+}
+export ALICE_TOKEN="$(get_id_token smoke-alice@example.com)"
+export BOB_TOKEN="$(get_id_token smoke-bob@example.com)"
+
+# Revert to production auth flows
+aws cognito-idp update-user-pool-client --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
+  --explicit-auth-flows ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH \
+  --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile \
+  --callback-urls "http://localhost:4200/auth/callback" --logout-urls "http://localhost:4200/auth/logout" --region "$REGION"
+```
+
+</details>
+
+When finished, delete the test users (`aws cognito-idp admin-delete-user --user-pool-id <pool> --username <user> --region <region>`).
+
+---
+
+## 2. API verification (accounts, ledger, idempotency, immutability)
+
+Exercises `family_service` (`GET /profile/families` returns `member_id` + `permissions`), `accounts_service` (`POST`/`GET`/`PUT /accounts`, `GET /accounts/{id}/snapshots`) and `ledger_service` (`GET /categories`, `POST /transactions` create / idempotent replay / `409` conflict, keyset `GET /transactions`, `PUT /transactions/{id}` → `405`, `POST /transactions/{id}/amend`, `DELETE /transactions/{id}`). Expected result of each step is in the comment above it.
+
+<details open>
+<summary><strong>PowerShell</strong></summary>
+
+```powershell
+function Invoke-FlApi {
+    param([string]$Method, [string]$Path, [string]$Token = "", [string]$FamilyId = "", [object]$Body = $null)
+    $headers = @{}
+    if ($Token)    { $headers["Authorization"] = "Bearer $Token" }
+    if ($FamilyId) { $headers["X-Family-Id"]   = $FamilyId }
+    $params = @{ Method = $Method; Uri = "$API_URL$Path"; Headers = $headers; ContentType = "application/json" }
+    if ($null -ne $Body) { $params["Body"] = ($Body | ConvertTo-Json -Depth 6 -Compress) }
+    try {
+        $resp = Invoke-WebRequest @params
+        $json = if ($resp.Content) { $resp.Content | ConvertFrom-Json } else { $null }
+        [PSCustomObject]@{ Status = [int]$resp.StatusCode; Body = $json }
+    } catch {
+        $status = [int]$_.Exception.Response.StatusCode
+        $raw = if ($_.ErrorDetails.Message) { $_.ErrorDetails.Message } else { "" }
+        $json = if ($raw) { try { $raw | ConvertFrom-Json } catch { $raw } } else { $null }
+        [PSCustomObject]@{ Status = $status; Body = $json }
+    }
+}
+
+# 1. Create a family; GET /profile/families -> 200 with member_id, role, permissions
+$fam = Invoke-FlApi POST "/families" -Token $ALICE_TOKEN -Body @{ name = "Smoke Family"; home_currency = "USD"; owner_display_name = "Alice" }
+$FAMILY_ID = $fam.Body.id
+$prof = Invoke-FlApi GET "/profile/families" -Token $ALICE_TOKEN
+$m = ($prof.Body.items | Where-Object { $_.family.id -eq $FAMILY_ID }).membership
+"1. profile -> $($prof.Status) (member_id=$($m.member_id), role=$($m.role), perms=$($m.permissions.Count))"
+
+# 2. Accounts POST/GET/PUT -> 201/200/200
+$accCreate = Invoke-FlApi POST "/accounts" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    name = "Main Checking"; kind = "bank_account"; currency = "USD"; opening_balance = "1000.00"; included_in_budget = $true }
+$ACC_ID = $accCreate.Body.id
+$accList = Invoke-FlApi GET "/accounts" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$accPut = Invoke-FlApi PUT "/accounts/$ACC_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    name = "Primary Checking"; bank_name = "Demo Bank"; included_in_budget = $true }
+"2. accounts -> $($accCreate.Status)/$($accList.Status)/$($accPut.Status) (balance=$($accPut.Body.current_balance.amount))"
+
+# 3. GET /categories -> 200 with >= 16 system categories
+$cats = Invoke-FlApi GET "/categories" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$GROCERIES_ID = ($cats.Body.items | Where-Object { $_.name -eq "Groceries" -and $_.is_system }).id
+"3. categories -> $($cats.Status) (system=$(($cats.Body.items | Where-Object { $_.is_system }).Count))"
+
+# 4. POST /transactions -> 201; identical replay -> 200 (same id); changed payload -> 409 IDEMPOTENCY_CONFLICT
+$txBody = @{
+    kind = "expense"; amount = @{ amount = "45.50"; currency = "USD" }
+    source_account_id = $ACC_ID; category_id = $GROCERIES_ID; description = "Weekly groceries"
+    occurred_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    idempotency_key = [guid]::NewGuid().Guid
+}
+$tx1 = Invoke-FlApi POST "/transactions" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $txBody
+$TX_ID = $tx1.Body.id
+$txReplay = Invoke-FlApi POST "/transactions" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $txBody
+$conflictBody = $txBody.Clone(); $conflictBody["amount"] = @{ amount = "99.00"; currency = "USD" }
+$txConflict = Invoke-FlApi POST "/transactions" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $conflictBody
+"4. create=$($tx1.Status) replay=$($txReplay.Status) same_id=$($tx1.Body.id -eq $txReplay.Body.id) conflict=$($txConflict.Status) ($($txConflict.Body.code))"
+
+# 5. GET /transactions?limit=1 -> 200 with items, has_more, next_cursor (keyset pagination)
+$page1 = Invoke-FlApi GET "/transactions?limit=1" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"5. list -> $($page1.Status) (count=$($page1.Body.items.Count), has_more=$($page1.Body.has_more))"
+
+# 6. PUT /transactions/{id} -> 405 METHOD_NOT_ALLOWED (ledger is immutable, ADR-0012)
+$txPut = Invoke-FlApi PUT "/transactions/$TX_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $txBody
+"6. put -> $($txPut.Status) ($($txPut.Body.code))"
+
+# 7. POST /transactions/{id}/amend -> 201 { reversal, corrected }; derived balance 1000.00 - 50.00 = 950.00
+$amendBody = $txBody.Clone()
+$amendBody["amount"] = @{ amount = "50.00"; currency = "USD" }
+$amendBody["idempotency_key"] = [guid]::NewGuid().Guid
+$amend = Invoke-FlApi POST "/transactions/$TX_ID/amend" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $amendBody
+$CORRECTED_ID = $amend.Body.corrected.id
+$acc1 = Invoke-FlApi GET "/accounts/$ACC_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"7. amend -> $($amend.Status) (derived_balance=$($acc1.Body.current_balance.amount))"
+
+# 8. DELETE /transactions/{corrected id} -> 204; derived balance returns to 1000.00
+$del = Invoke-FlApi DELETE "/transactions/$CORRECTED_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$acc2 = Invoke-FlApi GET "/accounts/$ACC_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"8. delete -> $($del.Status) (derived_balance=$($acc2.Body.current_balance.amount))"
+
+# 9. GET /accounts/{id}/snapshots -> 200 { items, next_cursor, has_more }
+$snaps = Invoke-FlApi GET "/accounts/$ACC_ID/snapshots" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"9. snapshots -> $($snaps.Status) (items=$($snaps.Body.items.Count))"
+```
+
+</details>
+
+<details>
+<summary><strong>Bash / Zsh</strong> (needs <code>curl</code> and <code>jq</code>)</summary>
+
+```bash
+# fl_api METHOD PATH [TOKEN] [FAMILY_ID] [JSON_BODY]  ->  sets STATUS and BODY
+fl_api() {
+  local method=$1 path=$2 token=${3:-} family=${4:-} body=${5:-}
+  local args=(-sS -X "$method" -H "Content-Type: application/json" -w $'\n%{http_code}')
+  [ -n "$token" ]  && args+=(-H "Authorization: Bearer $token")
+  [ -n "$family" ] && args+=(-H "X-Family-Id: $family")
+  [ -n "$body" ]   && args+=(-d "$body")
+  local out; out="$(curl "${args[@]}" "$API_URL$path")"
+  STATUS="${out##*$'\n'}"; BODY="${out%$'\n'*}"
+}
+uuid() { uuidgen | tr '[:upper:]' '[:lower:]'; }
+A="$ALICE_TOKEN"
+
+# 1. Create a family; GET /profile/families -> 200 with member_id, role, permissions
+fl_api POST /families "$A" "" '{"name":"Smoke Family","home_currency":"USD","owner_display_name":"Alice"}'
+FAMILY_ID="$(jq -r .id <<<"$BODY")"
+fl_api GET /profile/families "$A"
+echo "1. profile -> $STATUS $(jq -c --arg f "$FAMILY_ID" '.items[] | select(.family.id==$f) | .membership | {member_id, role, perms: (.permissions|length)}' <<<"$BODY")"
+
+# 2. Accounts POST/GET/PUT -> 201/200/200
+fl_api POST /accounts "$A" "$FAMILY_ID" '{"name":"Main Checking","kind":"bank_account","currency":"USD","opening_balance":"1000.00","included_in_budget":true}'
+S1=$STATUS; ACC_ID="$(jq -r .id <<<"$BODY")"
+fl_api GET /accounts "$A" "$FAMILY_ID"; S2=$STATUS
+fl_api PUT "/accounts/$ACC_ID" "$A" "$FAMILY_ID" '{"name":"Primary Checking","bank_name":"Demo Bank","included_in_budget":true}'
+echo "2. accounts -> $S1/$S2/$STATUS (balance=$(jq -r .current_balance.amount <<<"$BODY"))"
+
+# 3. GET /categories -> 200 with >= 16 system categories
+fl_api GET /categories "$A" "$FAMILY_ID"
+GROCERIES_ID="$(jq -r '.items[] | select(.name=="Groceries" and .is_system) | .id' <<<"$BODY")"
+echo "3. categories -> $STATUS (system=$(jq '[.items[] | select(.is_system)] | length' <<<"$BODY"))"
+
+# 4. POST /transactions -> 201; identical replay -> 200 (same id); changed payload -> 409 IDEMPOTENCY_CONFLICT
+TX_BODY="$(jq -nc --arg acc "$ACC_ID" --arg cat "$GROCERIES_ID" --arg key "$(uuid)" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{kind:"expense", amount:{amount:"45.50",currency:"USD"}, source_account_id:$acc, category_id:$cat,
+    description:"Weekly groceries", occurred_at:$at, idempotency_key:$key}')"
+fl_api POST /transactions "$A" "$FAMILY_ID" "$TX_BODY"; C1=$STATUS; TX_ID="$(jq -r .id <<<"$BODY")"
+fl_api POST /transactions "$A" "$FAMILY_ID" "$TX_BODY"; C2=$STATUS; SAME="$([ "$(jq -r .id <<<"$BODY")" = "$TX_ID" ] && echo true || echo false)"
+fl_api POST /transactions "$A" "$FAMILY_ID" "$(jq -c '.amount.amount="99.00"' <<<"$TX_BODY")"
+echo "4. create=$C1 replay=$C2 same_id=$SAME conflict=$STATUS ($(jq -r .code <<<"$BODY"))"
+
+# 5. GET /transactions?limit=1 -> 200 with items, has_more, next_cursor (keyset pagination)
+fl_api GET "/transactions?limit=1" "$A" "$FAMILY_ID"
+echo "5. list -> $STATUS (count=$(jq '.items|length' <<<"$BODY"), has_more=$(jq .has_more <<<"$BODY"))"
+
+# 6. PUT /transactions/{id} -> 405 METHOD_NOT_ALLOWED (ledger is immutable, ADR-0012)
+fl_api PUT "/transactions/$TX_ID" "$A" "$FAMILY_ID" "$TX_BODY"
+echo "6. put -> $STATUS ($(jq -r .code <<<"$BODY"))"
+
+# 7. POST /transactions/{id}/amend -> 201 { reversal, corrected }; derived balance 1000.00 - 50.00 = 950.00
+AMEND_BODY="$(jq -c --arg key "$(uuid)" '.amount.amount="50.00" | .idempotency_key=$key' <<<"$TX_BODY")"
+fl_api POST "/transactions/$TX_ID/amend" "$A" "$FAMILY_ID" "$AMEND_BODY"
+S=$STATUS; CORRECTED_ID="$(jq -r .corrected.id <<<"$BODY")"
+fl_api GET "/accounts/$ACC_ID" "$A" "$FAMILY_ID"
+echo "7. amend -> $S (derived_balance=$(jq -r .current_balance.amount <<<"$BODY"))"
+
+# 8. DELETE /transactions/{corrected id} -> 204; derived balance returns to 1000.00
+fl_api DELETE "/transactions/$CORRECTED_ID" "$A" "$FAMILY_ID"; S=$STATUS
+fl_api GET "/accounts/$ACC_ID" "$A" "$FAMILY_ID"
+echo "8. delete -> $S (derived_balance=$(jq -r .current_balance.amount <<<"$BODY"))"
+
+# 9. GET /accounts/{id}/snapshots -> 200 { items, next_cursor, has_more }
+fl_api GET "/accounts/$ACC_ID/snapshots" "$A" "$FAMILY_ID"
+echo "9. snapshots -> $STATUS (items=$(jq '.items|length' <<<"$BODY"))"
+```
+
+</details>
+
+Also confirm there are no `ERROR` entries after the run (verifies `familyledger_app` connectivity, OCC retries and EventBridge delivery):
+
+```bash
+aws logs tail "/aws/lambda/familyledger-family-service-${ENV}"   --since 10m --region "$REGION"
+aws logs tail "/aws/lambda/familyledger-accounts-service-${ENV}" --since 10m --region "$REGION"
+aws logs tail "/aws/lambda/familyledger-ledger-service-${ENV}"   --since 10m --region "$REGION"
+aws logs tail "/aws/lambda/familyledger-snapshot-worker-${ENV}"  --since 10m --region "$REGION"
+```
+
+### 2B. Snapshot worker (optional, ADR-0006)
+
+Steps 4–8 published `TransactionRecorded` / `TransactionReversed` / `TransactionDeleted`, so the worker has already received a few SQS batches. There were no snapshots for the account yet, so those batches were no-ops. To exercise the write path:
+
+```bash
+# a) The pipeline is wired: event source mapping Enabled, both schedules ENABLED, DLQ empty
+aws lambda list-event-source-mappings --function-name "familyledger-snapshot-worker-${ENV}" --region "$REGION" --query "EventSourceMappings[].State"
+aws scheduler list-schedules --name-prefix "familyledger-snapshot-" --region "$REGION" --query "Schedules[].[Name,State]"
+DLQ_URL="$(aws cloudformation describe-stacks --stack-name "familyledger-services-${ENV}" --region "$REGION" \
+  --query "Stacks[0].Outputs[?OutputKey=='SnapshotEventsDeadLetterQueueUrl'].OutputValue" --output text)"
+aws sqs get-queue-attributes --queue-url "$DLQ_URL" --attribute-names ApproximateNumberOfMessages --region "$REGION"   # "0"
+
+# b) Close the previous month for every active account, then sweep (both idempotent; safe to repeat)
+aws lambda invoke --function-name "familyledger-snapshot-worker-${ENV}" --region "$REGION" \
+  --cli-binary-format raw-in-base64-out --payload '{"job":"month_end_close"}' /dev/stdout
+aws lambda invoke --function-name "familyledger-snapshot-worker-${ENV}" --region "$REGION" \
+  --cli-binary-format raw-in-base64-out --payload '{"job":"nightly_sweep"}' /dev/stdout
+
+# c) GET /accounts/{id}/snapshots -> items[0] has year_month = previous month, closing_balance = the opening
+#    balance, and an `as_of` about 6 minutes before computed_at. GET /accounts/{id} balance is unchanged (1000.00).
+fl_api GET "/accounts/$ACC_ID/snapshots" "$A" "$FAMILY_ID"
+jq '.items[0] | {year_month, closing_balance, computed_at, as_of}' <<<"$BODY"
+```
+
+Running `month_end_close` within the first 6 minutes of a UTC month logs `MonthNotClosed` and writes nothing. That is expected (ADR-0006 D7).
+
+---
+
+## 3. Browser checklist and running the SPA locally
+
+### Run the SPA locally against a live `dev` backend (optional)
+
+`services-template.yaml` allows `http://localhost:4200` in CORS when `Environment=dev`, and `template.yaml` defaults the Cognito callbacks to `http://localhost:4200/auth/{callback,logout}`. In your `frontend-web/` clone, fill `src/environments/environment.ts` locally (never commit real values):
+
+```ts
+import type { AppConfig } from '../app/core/config/app-config';
+
+export const environment: AppConfig = {
+  production: false,
+  apiUrl: '<API_URL without trailing slash>',
+  cognitoDomain: '<COGNITO_DOMAIN>',
+  cognitoClientId: '<CLIENT_ID>',
+  callbackUrl: 'http://localhost:4200/auth/callback',
+  logoutUrl: 'http://localhost:4200/auth/logout',
+};
+```
+
+Then `pnpm install --frozen-lockfile && pnpm start`, and restore the placeholders afterwards with `git checkout -- src/environments/`.
+
+### Checklist
+
+Use `$CLOUDFRONT_URL` (or `http://localhost:4200`) with two browser profiles: **User A (Owner)** and **User B (Guest)**.
+
+1. **Sign-in and onboarding (A):** open the site → Cognito Hosted UI → sign in → `/onboarding` → create a workspace → land on the workspace overview.
+2. **Settings (A):** `/workspace/settings` → change the family name and home display currency → the top-bar currency badge updates immediately.
+3. **Invite (A):** *Invite Member* → choose **Guest** (`Owner` must not be offered) → tick custom permissions → submit → copy the `/join?familyId=…&token=…` link.
+4. **Join round-trip (B):** open the link in a private window → redirected to sign in → returned to `/join?…` → enter a display name → submit → B lands in the joined workspace.
+5. **Members and governance:** as B, `/workspace/members` is read-only (no *Invite*, *Edit Role* or *Remove*). As A, the Owner row shows *Protected (Owner)*; change B's role (the table updates), then remove B. B reloading the workspace sees a clean `403 USER_NOT_IN_FAMILY` card with no raw backend text.
+6. **Accounts and ledger (A):** create an account, record an expense, amend it, delete the corrected entry, and confirm the balance matches the API checks in §2.
+7. **CloudFront and CSP:** reload directly on `/workspace/members` and `/join` → HTTP 200 (403/404 fall back to `/index.html`). DevTools Console shows **zero CSP violations** (`script-src 'self'`, `style-src 'self' 'unsafe-inline'`, `connect-src` limited to API Gateway and Cognito). The EN/RU toggle and all four themes in light and dark mode work.
