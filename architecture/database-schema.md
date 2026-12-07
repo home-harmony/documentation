@@ -1,7 +1,8 @@
 # Database Schema Specification — Aurora DSQL
 
 All tables and indexes conform to Aurora DSQL constraints:
-- **Primary Key Strategy**: UUID v7 (`Uuid::now_v7()`) for high-throughput time-series and append logs; UUID v4 (`Uuid::new_v4()` / `gen_random_uuid()`) for security tokens and low-frequency aggregate roots. See [Aurora DSQL PK Guide](aurora-dsql.md#4-primary-key-strategy-uuid-v4-vs-uuid-v7-rfc-9562).
+- **Primary Key Strategy**: UUID v7 (`Uuid::now_v7()`) for high-throughput time-series and append logs; UUID v4 (`Uuid::new_v4()`) for security tokens and low-frequency aggregate roots. See [Aurora DSQL PK Guide](aurora-dsql.md#4-primary-key-strategy-uuid-v4-vs-uuid-v7-rfc-9562).
+- **PK Generation & Version Enforcement**: Primary keys have **no SQL `DEFAULT`** — the application's typed IDs (`domain::shared_kernel::ids`) are the only generator. Each PK carries a named CHECK `<table>_id_uuid_v4` / `<table>_id_uuid_v7`: `CHECK (substr(id::text, 15, 1) = '<4|7>' AND substr(id::text, 20, 1) IN ('8','9','a','b'))` (RFC 9562 version nibble + variant; equivalent to `uuid_extract_version(id) = <4|7>`, which PostgreSQL 16 lacks). The blocks below abbreviate it as a comment.
 - **Referential Integrity**: Explicit DB Foreign Keys (`REFERENCES`) ensuring integrity across bounded contexts.
 - **Semi-Structured Attributes**: Native `JSONB` data types for structured document storage (`permissions`, `frequency_config`, `projection`, `tags`).
 - **Deletions**: Soft-deletes (`deleted_at TIMESTAMPTZ NULL`) with `ON DELETE RESTRICT` semantics.
@@ -17,7 +18,7 @@ All tables and indexes conform to Aurora DSQL constraints:
 #### `family_families`
 ```sql
 CREATE TABLE family_families (
-  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id              UUID PRIMARY KEY,  -- CHECK family_families_id_uuid_v4
   name            VARCHAR(200)  NOT NULL,
   home_currency   CHAR(3)       NOT NULL DEFAULT 'USD',
   created_at      TIMESTAMPTZ   NOT NULL DEFAULT now(),
@@ -28,11 +29,11 @@ CREATE TABLE family_families (
 #### `family_members`
 ```sql
 CREATE TABLE family_members (
-  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id              UUID PRIMARY KEY,  -- CHECK family_members_id_uuid_v4
   family_id       UUID          NOT NULL REFERENCES family_families(id),
   user_id         UUID          NOT NULL,        -- Cognito sub
   display_name    VARCHAR(100)  NOT NULL,
-  role            VARCHAR(10)   NOT NULL CHECK (role IN ('owner','member','child','guest')), -- migrated from 'other' -> 'guest' in Sprint 3 Slice B0
+  role            VARCHAR(10)   NOT NULL CONSTRAINT family_members_role_check CHECK (role IN ('owner','member','child','guest')),
   permissions     JSONB         NOT NULL DEFAULT '[]'::jsonb,  -- JSON array of Permission flags (used when role = 'guest')
   relationship    VARCHAR(50),                    -- e.g. 'Grandma', 'Cousin'
   joined_at       TIMESTAMPTZ   NOT NULL DEFAULT now(),
@@ -45,10 +46,10 @@ CREATE TABLE family_members (
 #### `family_invite_tokens`
 ```sql
 CREATE TABLE family_invite_tokens (
-  id              UUID          PRIMARY KEY DEFAULT gen_random_uuid(),
+  id              UUID          PRIMARY KEY,  -- CHECK family_invite_tokens_id_uuid_v4
   token_hash      CHAR(64)      NOT NULL UNIQUE,
   family_id       UUID          NOT NULL REFERENCES family_families(id),
-  role            VARCHAR(10)   NOT NULL CHECK (role IN ('member','child','guest')), -- migrated from 'other' -> 'guest' in Sprint 3 Slice B0
+  role            VARCHAR(10)   NOT NULL CONSTRAINT family_invite_tokens_role_check CHECK (role IN ('member','child','guest')),
   permissions     JSONB         NOT NULL DEFAULT '[]'::jsonb,  -- JSON array of Permission flags for Role::Guest invites
   relationship    VARCHAR(50),
   created_by      UUID          NOT NULL,
@@ -66,13 +67,13 @@ CREATE TABLE family_invite_tokens (
 #### `payment_accounts`
 ```sql
 CREATE TABLE payment_accounts (
-  id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                  UUID PRIMARY KEY,  -- CHECK payment_accounts_id_uuid_v4
   family_id           UUID          NOT NULL REFERENCES family_families(id),
   owner_member_id     UUID          NOT NULL,
   name                VARCHAR(200)  NOT NULL,
   kind                VARCHAR(20)   NOT NULL CHECK (kind IN ('credit_card','debit_card','cash','bank_account')),
   currency            CHAR(3)       NOT NULL,
-  opening_balance     NUMERIC(19,4) NOT NULL DEFAULT 0, -- immutable initial balance added via ALTER TABLE in Sprint 3 Slice B0
+  opening_balance     NUMERIC(19,4) NOT NULL DEFAULT 0, -- immutable initial balance
   credit_limit        NUMERIC(19,4),             -- CreditCard only
   last_four           VARCHAR(4),
   bank_name           VARCHAR(100),
@@ -88,7 +89,7 @@ CREATE TABLE payment_accounts (
 #### `account_balance_snapshots`
 ```sql
 CREATE TABLE account_balance_snapshots (
-  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id              UUID PRIMARY KEY,  -- CHECK account_balance_snapshots_id_uuid_v7
   account_id      UUID          NOT NULL,
   family_id       UUID          NOT NULL REFERENCES family_families(id),
   year_month      CHAR(7)       NOT NULL,  -- 'YYYY-MM', e.g. '2026-03'
@@ -108,7 +109,7 @@ CREATE TABLE account_balance_snapshots (
 #### `ledger_categories`
 ```sql
 CREATE TABLE ledger_categories (
-  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id          UUID PRIMARY KEY,  -- CHECK ledger_categories_id_uuid_v4
   family_id   UUID REFERENCES family_families(id), -- NULL = system default
   name        VARCHAR(100) NOT NULL,
   kind        VARCHAR(10)  NOT NULL CHECK (kind IN ('income','expense','transfer')),
@@ -121,7 +122,7 @@ CREATE TABLE ledger_categories (
 #### `ledger_transactions`
 ```sql
 CREATE TABLE ledger_transactions (
-  id                          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                          UUID PRIMARY KEY,  -- CHECK ledger_transactions_id_uuid_v7
   family_id                   UUID          NOT NULL REFERENCES family_families(id),
   recorded_by                 UUID          NOT NULL,
   kind                        VARCHAR(20)   NOT NULL CHECK (kind IN ('income','expense','transfer','cash_withdrawal','loan_payment','reversal')),
@@ -155,7 +156,7 @@ CREATE TABLE ledger_transactions (
 #### `debt_loan_kinds`
 ```sql
 CREATE TABLE debt_loan_kinds (
-  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id          UUID PRIMARY KEY,  -- CHECK debt_loan_kinds_id_uuid_v4
   family_id   UUID REFERENCES family_families(id), -- NULL = system-wide standard kind
   code        VARCHAR(50)  NOT NULL,
   name        VARCHAR(200) NOT NULL,
@@ -173,7 +174,7 @@ CREATE TABLE debt_loan_kinds (
 #### `debt_loans`
 ```sql
 CREATE TABLE debt_loans (
-  id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                    UUID PRIMARY KEY,  -- CHECK debt_loans_id_uuid_v4
   family_id             UUID          NOT NULL REFERENCES family_families(id),
   name                  VARCHAR(200)  NOT NULL,
   lender                VARCHAR(200),
@@ -200,7 +201,7 @@ CREATE TABLE debt_loans (
 #### `debt_loan_payments`
 ```sql
 CREATE TABLE debt_loan_payments (
-  id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                    UUID PRIMARY KEY,  -- CHECK debt_loan_payments_id_uuid_v7
   loan_id               UUID          NOT NULL,
   family_id             UUID          NOT NULL REFERENCES family_families(id),
   paid_at               DATE          NOT NULL,
@@ -231,7 +232,7 @@ CREATE TABLE debt_loan_payments (
 #### `debt_repayment_plans`
 ```sql
 CREATE TABLE debt_repayment_plans (
-  id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                    UUID PRIMARY KEY,  -- CHECK debt_repayment_plans_id_uuid_v7
   family_id             UUID          NOT NULL REFERENCES family_families(id),
   strategy              VARCHAR(20)   NOT NULL CHECK (strategy IN ('avalanche','snowball')),
   extra_budget_value    NUMERIC(19,4) NOT NULL,
@@ -252,7 +253,7 @@ CREATE TABLE debt_repayment_plans (
 #### `recurring_payments`
 ```sql
 CREATE TABLE recurring_payments (
-  id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                   UUID PRIMARY KEY,  -- CHECK recurring_payments_id_uuid_v4
   family_id            UUID          NOT NULL REFERENCES family_families(id),
   name                 VARCHAR(200)  NOT NULL,
   kind                 VARCHAR(20)   NOT NULL CHECK (kind IN ('utility','subscription','insurance','rent','other')),
@@ -278,7 +279,7 @@ CREATE TABLE recurring_payments (
 #### `recurring_payment_records`
 ```sql
 CREATE TABLE recurring_payment_records (
-  id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                      UUID PRIMARY KEY,  -- CHECK recurring_payment_records_id_uuid_v7
   recurring_payment_id    UUID          NOT NULL,
   family_id               UUID          NOT NULL REFERENCES family_families(id),
   actual_amount_value     NUMERIC(19,4) NOT NULL,
@@ -300,7 +301,7 @@ CREATE TABLE recurring_payment_records (
 #### `budget_monthly_budgets`
 ```sql
 CREATE TABLE budget_monthly_budgets (
-  id                          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                          UUID PRIMARY KEY,  -- CHECK budget_monthly_budgets_id_uuid_v4
   family_id                   UUID          NOT NULL REFERENCES family_families(id),
   year_month                  CHAR(7)       NOT NULL,  -- 'YYYY-MM'
   total_income_expected_value NUMERIC(19,4) NOT NULL,
@@ -318,7 +319,7 @@ CREATE TABLE budget_monthly_budgets (
 #### `budget_envelopes`
 ```sql
 CREATE TABLE budget_envelopes (
-  id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                  UUID PRIMARY KEY,  -- CHECK budget_envelopes_id_uuid_v4
   family_id           UUID          NOT NULL REFERENCES family_families(id),
   budget_id           UUID          NOT NULL,
   category_id         UUID          NOT NULL REFERENCES ledger_categories(id),
@@ -334,7 +335,7 @@ CREATE TABLE budget_envelopes (
 #### `planning_savings_goals`
 ```sql
 CREATE TABLE planning_savings_goals (
-  id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                  UUID PRIMARY KEY,  -- CHECK planning_savings_goals_id_uuid_v4
   family_id           UUID          NOT NULL REFERENCES family_families(id),
   name                VARCHAR(200)  NOT NULL,
   target_amount_value NUMERIC(19,4) NOT NULL,
@@ -354,7 +355,7 @@ CREATE TABLE planning_savings_goals (
 #### `goal_contributions`
 ```sql
 CREATE TABLE goal_contributions (
-  id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                    UUID PRIMARY KEY,  -- CHECK goal_contributions_id_uuid_v7
   goal_id               UUID          NOT NULL,
   family_id             UUID          NOT NULL REFERENCES family_families(id),
   amount_value          NUMERIC(19,4) NOT NULL,
@@ -376,7 +377,7 @@ CREATE TABLE goal_contributions (
 #### `exchange_rates`
 ```sql
 CREATE TABLE exchange_rates (
-  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id             UUID PRIMARY KEY,  -- CHECK exchange_rates_id_uuid_v7
   base_currency  CHAR(3)       NOT NULL,
   quote_currency CHAR(3)       NOT NULL,
   rate           NUMERIC(18,8) NOT NULL,
