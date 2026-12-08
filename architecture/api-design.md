@@ -151,11 +151,11 @@ POST   /loans/{id}/payments/{payment_id}/reverse     # Sprint 4 stretch (B6): re
 
 | Route | Auth Scope | Request Body / Query | Success Response | Domain Events Emitted |
 | :--- | :--- | :--- | :--- | :--- |
-| `GET /loan-kinds` | Debt read | — | `200 OK` `{ items: [LoanKindResponse] }` *(system kinds ∪ the family's non-deleted kinds)* | — |
+| `GET /loan-kinds` | Debt read | `?include_deleted=true\|false` *(optional; default `false`)* | `200 OK` `{ items: [LoanKindResponse] }` *(system kinds ∪ the family's non-deleted kinds)* | — |
 | `POST /loan-kinds` | `ManageLoans` | `{ name }` *(`code` is server-generated: `custom_` + 12 hex chars)* | `201 Created` `LoanKindResponse` | `LoanKindCreated` |
 | `PUT /loan-kinds/{id}` | `ManageLoans` | `{ name }` | `200 OK` `LoanKindResponse` *(system kind → `409 CANNOT_MODIFY_SYSTEM_LOAN_KIND`; deleted kind → `410`)* | *(None)* |
 | `DELETE /loan-kinds/{id}` | `ManageLoans` | — | `204 No Content` *(system kind → `409 CANNOT_MODIFY_SYSTEM_LOAN_KIND`; loans keep their FK and still show the kind name; a deleted kind cannot be chosen for new or edited loans → `410`)* | *(None)* |
-| `GET /loans` | Debt read | — | `200 OK` `{ items: [LoanResponse] }` | — |
+| `GET /loans` | Debt read | `?include_deleted=true\|false` *(optional; default `false`)* | `200 OK` `{ items: [LoanResponse] }` | — |
 | `POST /loans` | `ManageLoans` | `{ name, lender?: string, loan_kind_id: UUID, principal: { amount, currency }, current_balance: { amount, currency }, annual_interest_rate_percent: string, monthly_payment: { amount, currency }, next_payment_date: date, opened_at: date, expected_payoff_date?: date }` *(all money in one currency → else `422 CURRENCY_MISMATCH`; `linked_account_id` → `400` unknown field until Sprint 5)* | `201 Created` `LoanResponse` | `LoanRegistered` |
 | `GET /loans/{id}` | Debt read | — | `200 OK` `LoanResponse` + `suggested_next_payment: { amount, principal_portion, interest_portion }` *(interest = `balance × rate / 12` rounded, rest principal; `410 LOAN_DELETED` if soft-deleted)* | — |
 | `PUT /loans/{id}` | `ManageLoans` | `{ name, lender?, loan_kind_id, annual_interest_rate_percent, monthly_payment, next_payment_date, expected_payoff_date?, status: "active" \| "paused" }` *(`principal`, currency and `opened_at` are immutable; `PaidOff` cannot be set or left by `PUT` → `409 INVALID_STATUS_TRANSITION`; `linked_account_id` → `400`)* | `200 OK` `LoanResponse` | *(None)* |
