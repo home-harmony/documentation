@@ -145,7 +145,7 @@ POST   /loans/{id}/payments/{payment_id}/reverse     # Sprint 4 stretch (B6): re
 
 *Route precedence*: the static `/loans/repayment-plan/generate` route must win over `/loans/{id}` (pinned by a handler test). The stored-plan read `GET /loans/repayment-plan?strategy=…` (with `is_stale`) is **Sprint 5**; Sprint 4 has no stored plans.
 
-*Authorization (`S4-P0-6`)*: **Debt read** reuses `Role::assert_debt_access` (Owner/Member; Guest only with `ViewLoans`; Child denied → `403 INSUFFICIENT_ROLE`). Writes to loans and kinds need `DomainAction::ManageLoans` (Owner/Member). Recording or reversing a payment also needs ledger rights on the payer account: `RecordAnyTransaction`, or `RecordOwnTransactions` and the caller owns the account (`LD-21`). Computing a plan is a read.
+*Authorization (`S4-P0-6`)*: **Debt read** reuses `Role::assert_debt_access` / `FamilyMemberCapability::ViewLoans` (Owner/Member; Guest only with `ViewLoans`; Child denied → `403 INSUFFICIENT_ROLE`). Writes to loans and kinds need `FamilyMemberCapability::ManageLoans` (Owner/Member). Recording or reversing a payment also needs ledger rights on the payer account: `RecordAnyTransaction`, or `RecordOwnTransactions` and the caller owns the account (`LD-21`). Computing a plan is a read.
 
 #### 2.5.1 Debt Planner Wire Contracts (`debt_planner_service`)
 

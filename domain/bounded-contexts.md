@@ -43,26 +43,33 @@ User identity mapping from AWS Cognito `sub`, family workspace aggregate root, a
 
 ### Aggregates & Entities
 - **`Family` (Aggregate Root)**: `id: FamilyId`, `name: FamilyName`, `home_currency: CurrencyCode`, `members: Vec<FamilyMember>`, `invite_tokens: Vec<InviteToken>`, `created_at: DateTime<Utc>`, `deleted_at: Option<DateTime<Utc>>`
-- **`FamilyMember`**: `id: MemberId`, `family_id: FamilyId`, `user_id: UserId`, `display_name: MemberDisplayName`, `role: Role`, `permissions: Vec<Permission>`, `relationship: Option<Relationship>`, `joined_at: DateTime<Utc>`, `deleted_at: Option<DateTime<Utc>>`
-  - *Note: `permissions` is only relevant when `role = Guest` (empty `[]` for predefined roles, whose permissions are derived directly from `Role`).*
-- **`InviteToken`**: `id: InviteId`, `token_hash: InviteTokenHash`, `family_id: FamilyId`, `role: Role`, `permissions: Vec<Permission>`, `relationship: Option<Relationship>`, `created_by: MemberId`, `created_at: DateTime<Utc>`, `expires_at: DateTime<Utc>`, `used: bool`
+- **`FamilyMember`**: `id: MemberId`, `family_id: FamilyId`, `user_id: UserId`, `display_name: MemberDisplayName`, `role: Role`, `permissions: Vec<GuestPermission>`, `relationship: Option<Relationship>`, `joined_at: DateTime<Utc>`, `deleted_at: Option<DateTime<Utc>>`
+  - *Note: `permissions` is only relevant when `role = Guest` (empty `[]` for predefined roles, whose `FamilyMemberCapability` set is derived directly from `Role` when constructing `FamilyActor`).*
+- **`InviteToken`**: `id: InviteId`, `token_hash: InviteTokenHash`, `family_id: FamilyId`, `role: Role`, `permissions: Vec<GuestPermission>`, `relationship: Option<Relationship>`, `created_by: MemberId`, `created_at: DateTime<Utc>`, `expires_at: DateTime<Utc>`, `used: bool`
 
-### Permissions & Roles
-Permission flags (only applicable to `Role::Guest` members):
+### Permissions, Capabilities & Roles
+`GuestPermission` flags (only configurable for `Role::Guest` members; mapped 1:1 into `FamilyMemberCapability`):
 - `RecordOwnTransactions` — record/amend/delete transactions on own accounts
 - `RecordAnyTransaction` — record/amend/delete on any family account and manage custom categories
 - `ViewAllTransactions` — see all family transactions, not just own
 - `ViewAllAccounts` — see all family accounts, not just own
 - `ManageOwnAccounts` — add/edit/delete own payment instruments
-- `ViewLoans` — see loans and debt repayment plans (writing loans and kinds needs `DomainAction::ManageLoans`, Owner/Member only — Sprint 4, planned)
+- `ViewLoans` — see loans and debt repayment plans (writing loans and kinds needs `FamilyMemberCapability::ManageLoans`, Owner/Member only — Sprint 4, planned)
 - `ViewBudget` — see monthly budget and envelopes
 - `ViewReports` — see analytics and family-level summaries
 
-Predefined roles have fixed permission sets (not configurable):
-- **`Owner`**: all 8 ledger/view permissions + workspace read (`DomainAction::ViewFamilyWorkspace`) + family management (`DomainAction::ManageFamily`)
-- **`Member`**: all 8 ledger/view permissions + workspace read (`DomainAction::ViewFamilyWorkspace`)
-- **`Child`**: `RecordOwnTransactions` + `ManageOwnAccounts` (own accounts only) + workspace read (`DomainAction::ViewFamilyWorkspace`)
-- **`Guest`**: workspace read (`DomainAction::ViewFamilyWorkspace`) + Owner-configured subset of the 8 flags, set at invite time (stored as JSON array on `FamilyMember`; UI label `"Guest"` / `«Гость»`).
+Role-fixed `FamilyMemberCapability` rights (never delegatable to `Role::Guest`):
+- `ViewFamilyWorkspace` — read family profile and active member roster (all active members)
+- `ManageFamily` — update family profile, invite members, change roles, remove members (`Owner` only)
+- `ManageAnyAccount` — register, update, or soft-delete any member's payment account (`Owner` only)
+- `ManageLoans` — create/edit/delete loans and custom loan kinds (`Owner` / `Member` only — Sprint 4, planned)
+
+Predefined roles have fixed capability sets (not configurable; resolved once into `FamilyActor`):
+- **`Owner`**: all 8 ledger/view capabilities + `ViewFamilyWorkspace` + `ManageFamily` + `ManageAnyAccount`
+- **`Member`**: all 8 ledger/view capabilities + `ViewFamilyWorkspace`
+- **`Child`**: `RecordOwnTransactions` + `ManageOwnAccounts` (own accounts only) + `ViewFamilyWorkspace`
+- **`Guest`**: `ViewFamilyWorkspace` + Owner-configured subset of the 8 `GuestPermission` flags, set at invite time (stored as JSON array on `FamilyMember`; UI label `"Guest"` / `«Гость»`).
+*(Composite HTTP route-entry gates such as `AnyOf([ViewAllAccounts, ManageOwnAccounts])` live in `api::auth::RouteAccessPolicy`, outside `domain`.)*
 
 ---
 

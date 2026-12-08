@@ -10,8 +10,10 @@ This document defines the official domain vocabulary, business rules, and calcul
 | :--- | :--- | :--- |
 | **Family Workspace** | Identity & Family | The primary multi-tenant boundary. All entities and queries belong to a specific `family_id`. |
 | **HomeDisplayCurrency** | Identity & Family | The currency specified in `family.home_currency`. All aggregated views (net worth, surplus, budget totals) are converted to this currency using live exchange rates. Individual accounts may use any currency. |
-| **Permission** | Identity & Family | A discrete capability flag that can be granted to `Guest` members by the Owner at invite time (e.g., `ViewLoans`, `RecordOwnTransactions`). |
-| **Guest** | Identity & Family | A family workspace participant (such as an extended relative, nanny, or financial advisor) whose capabilities are governed strictly by custom `Permission` flags assigned by the Owner, independent of their optional personal `Relationship` label. |
+| **GuestPermission** | Identity & Family | A discrete capability flag that can be granted to `Guest` members by the Owner at invite time (e.g., `ViewLoans`, `RecordOwnTransactions`). Persisted as JSONB in `permissions` (`family_members.permissions`, `invite_tokens.permissions`). |
+| **FamilyMemberCapability** | Identity & Family | An atomic authorization right held by a `FamilyMember` in a `Family Workspace` — covering both the 8 `GuestPermission` flags and role-locked capabilities (`ViewFamilyWorkspace`, `ManageFamily`, `ManageAnyAccount`, and planned `ManageLoans`). |
+| **FamilyActor** | Identity & Family | An immutable verified-caller value object `(member_id, role, capabilities)` representing an active member acting within a `Family Workspace`, with Invariant 10 enforced once at construction. |
+| **Guest** | Identity & Family | A family workspace participant (such as an extended relative, nanny, or financial advisor) whose capabilities are governed strictly by custom `GuestPermission` flags assigned by the Owner, independent of their optional personal `Relationship` label. |
 | **PaymentAccount** | Payment Cards & Accounts | Any monetary store held by a family member: Credit Card, Debit Card, Cash Envelope, or Bank Account. |
 | **OpeningBalance** | Payment Cards & Accounts | The immutable initial signed balance recorded once when registering an existing real-world `PaymentAccount`, prior to any recorded ledger movements. |
 | **SignedMoney** | Payment Cards & Accounts | A currency-tagged exact decimal value that may be negative, zero, or positive, representing derived account balances, closing balance snapshots, and foreign-exchange spreads. |
@@ -93,5 +95,5 @@ $$\text{New Extra Budget for } L_2 = \text{Previous Extra Budget} + \text{Freed 
 7. **Budget Approval Invariant**: `BudgetEnvelope` limits are read-only once `MonthlyBudget.status == 'active'`. Only `Role::Owner` can approve a draft budget.
 8. **Soft-Delete Invariant**: Entity state changes must never physically erase business records (`deleted_at TIMESTAMPTZ NULL`).
 9. **Exchange Rate Staleness Rule**: All currency conversions must use the latest `ExchangeRate`. Rates older than 48 hours must trigger a UI warning banner.
-10. **Permission Scope Invariant**: Permission flags are only configurable for `Role::Guest` members. `Owner`, `Member`, and `Child` roles have fixed, non-configurable permission sets.
+10. **Permission Scope Invariant**: `GuestPermission` flags are only configurable for `Role::Guest` members. `Owner`, `Member`, and `Child` roles have fixed, non-configurable `FamilyMemberCapability` sets (enforced once when constructing `FamilyActor`).
 11. **Watermarked Snapshot Invariant (SNAP-W)**: Every `AccountBalanceSnapshot` equals `opening_balance + Σ legs of rows dated through its month-end that are visible at its `as_of``. `current_balance = snapshot + rows after month-end + backdated rows created after `as_of` − folded-in rows deleted after `as_of`` (ADR-0006).
