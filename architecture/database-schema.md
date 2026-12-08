@@ -169,7 +169,7 @@ CREATE TABLE debt_loan_kinds (
 );
 ```
 
-*Sprint 4 (planned, B0 — ADR-0007 rev. 2026-12-04)*: system kinds (`family_id IS NULL`, `is_system = true`) are **not** inserted by a migration (migrations stay DDL-only). The idempotent Rust seeder in `infrastructure/src/db/seed.rs`, run by `migrate_runner`, inserts them with deterministic UUIDs (`Uuid::from_u128` constants) and `ON CONFLICT (id) DO NOTHING`, the same mechanism as the system `ledger_categories`. Family kind `code` is server-generated (`custom_` + 12 hex chars).
+*Sprint 4 (planned, B0 — ADR-0007 rev. 2026-12-04)*: system kinds (`family_id IS NULL`, `is_system = true`) are **not** inserted by a migration (migrations stay DDL-only). The idempotent Rust seeder in `infrastructure/src/db/seed.rs`, run by `migrate_runner`, inserts them with deterministic RFC 9562 v4 UUIDs (`Uuid::from_u128` constants validated via `LoanKindId::try_from_uuid`) and `ON CONFLICT (id) DO NOTHING`, the same mechanism as the system `ledger_categories`. Family kind `code` is server-generated (`custom_` + 12 hex chars).
 
 #### `debt_loans`
 ```sql
@@ -223,11 +223,13 @@ CREATE TABLE debt_loan_payments (
   FOREIGN KEY (family_id, loan_id) REFERENCES debt_loans(family_id, id),
   FOREIGN KEY (family_id, linked_transaction_id) REFERENCES ledger_transactions(family_id, id),
   FOREIGN KEY (family_id, source_account_id) REFERENCES payment_accounts(family_id, id),         -- Sprint 4 (planned, B0)
+  FOREIGN KEY (family_id, recorded_by) REFERENCES family_members(family_id, id),                 -- Sprint 4 (planned, B0)
+  FOREIGN KEY (family_id, reversed_by) REFERENCES family_members(family_id, id),                 -- Sprint 4 (planned, B0)
   FOREIGN KEY (family_id, reversal_transaction_id) REFERENCES ledger_transactions(family_id, id) -- Sprint 4 (planned, B0)
 );
 ```
 
-*Sprint 4 (planned, B0 — `S4-P0-15` = B)*: the six marked columns and two FKs are written **into the original** `20260616000010_create_debt_loan_payments.sql`, not added by new migration files, so the migration count stays **47**. `NOT NULL` works because the table is created fresh (DSQL has no `ALTER COLUMN … SET NOT NULL`). B0 re-creates the dev schema with the documented procedure ([`aws-deployment-and-teardown.md` §4.4](../deployment/aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-2-environment-to-sprint-3)). Until this lands, the migration file matches the table without the marked lines.
+*Sprint 4 (planned, B0 — `S4-P0-15` = B)*: the six marked columns and four FKs are written **into the original** `20260616000010_create_debt_loan_payments.sql` (and `20260616000027_idx_loan_payments.sql` is updated in place to `(family_id, loan_id, paid_at, id)` for tenant-qualified keyset pagination), not added by new `ALTER TABLE` files, so the migration count stays **42**. `NOT NULL` works because the table is created fresh (DSQL has no `ALTER COLUMN … SET NOT NULL`). B0 re-creates the dev schema with the documented procedure ([`aws-deployment-and-teardown.md` §4.4](../deployment/aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-2-environment-to-sprint-3)). Until this lands, the migration files match the baseline without the marked lines.
 
 #### `debt_repayment_plans`
 ```sql
@@ -419,7 +421,7 @@ CREATE INDEX ASYNC idx_tx_account_dst_created ON ledger_transactions (family_id,
 -- 5. Debt Loans & Payments
 CREATE INDEX ASYNC idx_loan_kinds_family ON debt_loan_kinds (family_id);
 CREATE INDEX ASYNC idx_loans_family ON debt_loans (family_id, status);
-CREATE INDEX ASYNC idx_loan_payments ON debt_loan_payments (loan_id, paid_at);
+CREATE INDEX ASYNC idx_loan_payments ON debt_loan_payments (loan_id, paid_at); -- Sprint 4 (planned, B0): updated in place to (family_id, loan_id, paid_at, id)
 
 -- 6. Recurring Payments
 CREATE INDEX ASYNC idx_recurring_family ON recurring_payments (family_id, is_active);

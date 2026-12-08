@@ -1,10 +1,14 @@
 # Sprint 4 — Phase 0 Decision Sheet (for approval)
 
-- **Status**: ✅ **Decided by the human 2026-12-04**
-- **Answer**: "approve all recommended except P0-15: refactor all migrations because re-creating database schema is safe now. ADR-0023: accept option A. Sprint 5 decisions also approved."
-  - Every row in §2 takes its ➡️ option, **except `P0-15` = B** (Sprint 4 columns written into the original `create_debt_loan_payments.sql`, dev schema re-created, no new migration files).
+- **Status**: ✅ **Decided by the human 2026-12-04 (updated 2026-12-08 after Dec 7–8 pre-implementation review)**
+- **Answer (2026-12-04)**: "approve all recommended except P0-15: refactor all migrations because re-creating database schema is safe now. ADR-0023: accept option A. Sprint 5 decisions also approved."
+  - Every row in §2 takes its ➡️ option, **except `P0-15` = B** (Sprint 4 columns written into the original `create_debt_loan_payments.sql`, dev schema re-created, no new migration files — total baseline count is **42** after Dec 7 `f1f4ca5`).
   - ADR-0023 accepted (§3). Sprint 5 rows `P0-2`, `-10`, `-18` = A (§5).
   - ADR-0007/0008/0009 revision notes (§4) accepted by the human 2026-12-04 ("Accept all three").
+- **Pre-implementation review alignments (2026-12-08)**: `"1: generic Money<S>, 2A: recommended, 2B: U0-A"`
+  - **1 (`P0-8`)**: Unify monetary VOs into one generic `Money<S>` (`AnySign` / `NonNegative` / `Positive`) in `shared_kernel::money` with aliases `SignedMoney`, `NonNegativeMoney`, `PositiveMoney` (`422 NEGATIVE_AMOUNT` for `< 0` on `NonNegativeMoney`).
+  - **2A (`P0-3`, `P0-5`)**: Omit `loan_id` from `LoanPaymentLedgerized` (`{ family_id, payment_id, transaction_id, occurred_at }`), and include `family_id` + `payment_id` on `LoanPaymentReversalLedgerized` so `debt_events` updates by `(family_id, id)`.
+  - **2B (`P0-3`, `U0`)**: **`U0-A`** — carry `loan_name: LoanName` on `LoanPaymentRecorded` so `ledger_events` populates `Transaction.description` with the loan name, and link `loan_payment` rows in the Ledger feed to `/workspace/loans` when `workspaceStore.canViewLoans()` is `true` (plain badge otherwise).
 - **Source**: [`sprint_4_plan.md`](./sprint_4_plan.md) rev. 4, §4. This sheet only summarises; the plan row is the full text of each option.
 - **Already decided**: `S4-P0-1` (4 weeks + Tier 1/Tier 2 cuts, ≈ 2.5 d overrun) and `S4-P0-13` (plan computed on demand in Sprint 4).
 - **What Gate 1 needs from you**: 12 decisions (§2), ADR-0023 acceptance (§3), then acceptance of the ADR revision notes written from your answers (§4).
@@ -34,7 +38,7 @@ I then record each answer in the plan (`✅ Decided 2026-12-04: …`), write the
 | `P0-3` | What ledger row does a loan payment produce? | **A** — `loan_payment` row, payer = source, no destination yet; ledger emits `TransactionRecorded` + `LoanPaymentLedgerized` | One-way (event + rows) | B0 |
 | `P0-4` | Can a loan be paid from an account in another currency? | **A** — no, `422 CURRENCY_MISMATCH` until Sprint 5 | Two-way | B3 |
 | `P0-5` | How is a wrong payment corrected? | **A** — reverse the latest payment only (stretch B6) | One-way (events, columns) | B0 |
-| `P0-6` | Who may manage loans and record payments? | **A** — reuse debt-read check; add only `DomainAction::ManageLoans` | Two-way | B0 |
+| `P0-6` | Who may manage loans and record payments? | **A** — reuse debt-read check; add only `FamilyMemberCapability::ManageLoans` | Two-way | B0 |
 | `P0-7` | How are system loan kinds seeded and managed? | **A** — Rust seeder with fixed UUIDs; `PUT`/`DELETE` for family kinds | One-way (seed IDs) | B0 |
 | `P0-8` | Money types, IDs, interest-rate storage | **A** — existing IDs; rate stored as fraction, sent as percent string | One-way (rate semantics, API) | B0 |
 | `P0-9` | Which loan fields are editable; status rules | **A** — principal/currency/opened_at immutable; `Active ↔ Paused` by `PUT` | Two-way | B2 |
@@ -71,7 +75,7 @@ Nine of twelve are needed by B0, so all are asked together. `P0-11` and `P0-14` 
 
 #### `P0-6` — Authorization
 
-- **A ➡️**: reading reuses `Role::assert_debt_access` (Owner/Member; Guest with `ViewLoans`; Child denied). Writing loans/kinds needs new `DomainAction::ManageLoans` (Owner/Member). Recording/reversing a payment also needs ledger rights on the payer account (`LD-21` rules). Computing a plan is a read.
+- **A ➡️**: reading reuses `Role::assert_debt_access` / `FamilyMemberCapability::ViewLoans` (Owner/Member; Guest with `ViewLoans`; Child denied). Writing loans/kinds needs new `FamilyMemberCapability::ManageLoans` (Owner/Member). Recording/reversing a payment also needs ledger rights on the payer account (`LD-21` rules via `ledger::authorize_account_recording`). Computing a plan is a read.
 - **B**: a new grantable `ManageLoans` permission so a Guest could manage loans.
 - **Note**: permissions are JSON, so B can be added later without a migration.
 

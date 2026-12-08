@@ -186,3 +186,13 @@ impl Loan {
 | Sample struct and `record_payment` method | Changes 1–9 |
 | Compliance "`LoanPayment` instances must never be constructed directly outside of `Loan::record_payment`" | … outside `Loan::record_payment_at`; a payment is reversed only through `Loan::reverse_latest_payment_at` |
 | Positive consequence "status transitions (`Active` -> `PaidOff`)" | Change 10 and 11 (full lifecycle) |
+
+---
+
+## Amendment 2026-12-08 — Pre-Implementation Alignment
+
+* **Status**: Accepted (by the human on 2026-12-08; see [`sprint_4_decisions.md`](../roadmap/sprint-4/sprint_4_decisions.md))
+
+1. **Generic `Money<S>` (`S4-P0-8`)**: After standalone `Money` was removed on 2026-12-07, Change 3's monetary types unify into a single generic `Money<S>` in `domain::shared_kernel::money` with sealed compile-time markers `AnySign` (`SignedMoney`), `NonNegative` (`NonNegativeMoney`, `>= 0`, `DomainError::NegativeAmount` → `422 NEGATIVE_AMOUNT`), and `Positive` (`PositiveMoney`, `> 0`). `Loan.principal`, `Loan.monthly_payment`, and `LoanPayment.amount` remain `PositiveMoney`; `Loan.current_balance`, `LoanPayment.{principal_portion, interest_portion, remaining_balance}`, `extra_budget`, and payoff projections use `NonNegativeMoney`.
+2. **`LoanPaymentRecorded` carries `loan_name`** (`U0-A`): Change 9 adds `loan_name: LoanName` to `LoanPaymentRecorded` so `ledger_events` populates the ledger row's `description` for the Transactions feed without coupling `ledger` to `debt`.
+3. **Composite `family_members` FKs & keyset index** (`S4-P0-15` B): `20260616000010_create_debt_loan_payments.sql` adds composite `FOREIGN KEY (family_id, recorded_by)` and `FOREIGN KEY (family_id, reversed_by)` referencing `family_members(family_id, id)`, and `20260616000027_idx_loan_payments.sql` indexes `(family_id, loan_id, paid_at, id)` (baseline migration count remains `42`).

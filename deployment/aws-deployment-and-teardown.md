@@ -495,7 +495,7 @@ CREATE ROLE familyledger_app WITH LOGIN;
 AWS IAM GRANT familyledger_app TO '<SERVICE_ROLE_ARN>';
 ```
 ```sql
-GRANT USAGE ON SCHEMA public TO familyledger_app;
+-- Aurora DSQL grants USAGE on `public` by default and rejects explicit `GRANT USAGE ON SCHEMA public` ("feature not supported on system entity").
 
 -- Read-only reference / system tables (no write access to _sqlx_migrations)
 GRANT SELECT ON TABLE
@@ -504,7 +504,6 @@ TO familyledger_app;
 
 -- Append-only tables (SELECT + INSERT only; no UPDATE/DELETE)
 GRANT SELECT, INSERT ON TABLE
-  debt_loan_payments,
   debt_repayment_plans,
   recurring_payment_records,
   goal_contributions
@@ -522,6 +521,7 @@ GRANT SELECT, INSERT, UPDATE ON TABLE
   ledger_transactions,
   debt_loan_kinds,
   debt_loans,
+  debt_loan_payments,
   recurring_payments,
   budget_monthly_budgets,
   budget_envelopes,

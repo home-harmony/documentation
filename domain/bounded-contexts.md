@@ -65,8 +65,8 @@ Role-fixed `FamilyMemberCapability` rights (never delegatable to `Role::Guest`):
 - `ManageLoans` — create/edit/delete loans and custom loan kinds (`Owner` / `Member` only — Sprint 4, planned)
 
 Predefined roles have fixed capability sets (not configurable; resolved once into `FamilyActor`):
-- **`Owner`**: all 8 ledger/view capabilities + `ViewFamilyWorkspace` + `ManageFamily` + `ManageAnyAccount`
-- **`Member`**: all 8 ledger/view capabilities + `ViewFamilyWorkspace`
+- **`Owner`**: all 8 ledger/view capabilities + `ViewFamilyWorkspace` + `ManageFamily` + `ManageAnyAccount` + `ManageLoans` *(Sprint 4, planned)*
+- **`Member`**: all 8 ledger/view capabilities + `ViewFamilyWorkspace` + `ManageLoans` *(Sprint 4, planned)*
 - **`Child`**: `RecordOwnTransactions` + `ManageOwnAccounts` (own accounts only) + `ViewFamilyWorkspace`
 - **`Guest`**: `ViewFamilyWorkspace` + Owner-configured subset of the 8 `GuestPermission` flags, set at invite time (stored as JSON array on `FamilyMember`; UI label `"Guest"` / `«Гость»`).
 *(Composite HTTP route-entry gates such as `AnyOf([ViewAllAccounts, ManageOwnAccounts])` live in `api::auth::RouteAccessPolicy`, outside `domain`.)*
@@ -147,7 +147,7 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
 ### Code layout *(Sprint 4, planned — B0 scaffolds it; ADR-0023)*
 - `domain/src/debt/`: `loan_kind.rs` (`LoanKind`), `loan.rs` (`Loan` with the `LoanPayment` child), `ports.rs`, `value_objects/` (`LoanName`, `LenderName`, `LoanKindName`, `AnnualInterestRate`), `repayment/` (payoff engine: `RepaymentPlanCalculator`, `Strategy`, `MonthlyProjection`, `LoanPayoffSummary`, `PlanSummary`).
 - Imports: `debt` → `shared_kernel`, `accounts`, `ledger`; `debt::repayment` → `shared_kernel` only; `ledger` never imports `debt` (enforced by `domain/tests/module_boundaries.rs`).
-- Reused ports (not copied): `ledger::{AccountAccessReader, ExchangeRateReader, FamilyCurrencyReader}`, `accounts::AccountKind`, and the public ledger-rights function (`LD-21`) for the payer-account check.
+- Reused ports (not copied): `ledger::{AccountAccessReader, ExchangeRateReader, FamilyCurrencyReader}`, `accounts::AccountKind`, and `ledger::authorize_account_recording(actor: FamilyActor, account: &AccountAccess)` (`LD-12`/`LD-21`) for the payer-account check.
 - Debt-owned ports in `debt::ports`: `LoanKindRepository`, `LoanRepository`, `LinkedObligationsReader` (returns `0` until Sprint 5). Sprint 5 adds `RepaymentPlanRepository`, `LinkedAccountBalanceReader`.
 - Debt errors and events stay in the crate-root `DomainError` / `DomainEvent` (`S4-P0-17`).
 - Service: `lambdas/debt_planner_service` (Axum HTTP API) with a second bin `debt_events` (consumes `LoanPaymentLedgerized` / `LoanPaymentReversalLedgerized`, runs the 15-minute reconciliation sweep). `ledger_service` gets a `ledger_events` bin that turns `LoanPaymentRecorded` / `LoanPaymentReversed` into ledger rows.
@@ -158,7 +158,7 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
   - `family_id: FamilyId`
   - `name: LoanName` (`1..=200` chars), `lender: Option<LenderName>` (`1..=200` chars)
   - `loan_kind_id: LoanKindId`
-  - `principal: PositiveMoney` (immutable), `current_balance: Money` (`>= 0`)
+  - `principal: PositiveMoney` (immutable), `current_balance: NonNegativeMoney` (`Money<NonNegative>`, `>= 0`)
   - `annual_interest_rate: AnnualInterestRate` (stored as a fraction, `0 ..= 9.999999`)
   - `monthly_payment: PositiveMoney` (minimum payment)
   - `next_payment_date: NaiveDate`, `opened_at: NaiveDate` (immutable), `expected_payoff_date: Option<NaiveDate>`
@@ -171,7 +171,7 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
   - `family_id: FamilyId`
   - `paid_at: NaiveDate`
   - `amount: PositiveMoney`
-  - `principal_portion: Money`, `interest_portion: Money`, `remaining_balance: Money` (all `>= 0`)
+  - `principal_portion: NonNegativeMoney`, `interest_portion: NonNegativeMoney`, `remaining_balance: NonNegativeMoney` (all `Money<NonNegative>`, `>= 0`)
   - `source_account_id: AccountId` -- payer account, same currency as the loan *(Sprint 4, planned)*
   - `recorded_by: MemberId` *(Sprint 4, planned)*
   - `prev_next_payment_date: NaiveDate` -- restored by a reversal *(Sprint 4, planned)*
@@ -190,10 +190,10 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
 - **`RepaymentPlan` (Read Model / Domain Service Output)**:
   - Output of `RepaymentPlanCalculator` (`debt::repayment`). **Sprint 4: computed on demand and not stored**; `debt_repayment_plans` stays unused. Stored plans with `is_stale` arrive in Sprint 5 (`PlanId`, UUID v7).
   - `strategy: RepaymentStrategy` (`Avalanche`, `Snowball`)
-  - `extra_monthly_budget: Money` (in the family `home_currency`)
+  - `extra_monthly_budget: NonNegativeMoney` (`>= 0`, in the family `home_currency`)
   - `projection: Vec<MonthlyProjection>`
   - `estimated_payoff_date: NaiveDate`
-  - `total_interest_saved: Money` (vs. the minimum-only baseline)
+  - `total_interest_saved: NonNegativeMoney` (`>= 0`, vs. the minimum-only baseline)
 
 ---
 

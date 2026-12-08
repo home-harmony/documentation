@@ -114,3 +114,13 @@ Because `TransactionRecorded` domain events are published to EventBridge when le
 - the compliance bullet "`debt_planner_service` **must never** execute SQL queries against `ledger_transactions`": the derived balance reads the card balance through the Sprint 3 balance read port. That bullet will be narrowed to "never writes, and reads only through the accounts balance port".
 
 Nothing in Sprint 4 conflicts with the current compliance bullets: the payer check reads accounts and membership, not `ledger_transactions`.
+
+---
+
+## Amendment 2026-12-08 — Pre-Implementation Alignment
+
+* **Status**: Accepted (by the human on 2026-12-08; see [`sprint_4_decisions.md`](../roadmap/sprint-4/sprint_4_decisions.md))
+
+1. **Ledger row `description` & `LoanPaymentLedgerized` payload** (`S4-P0-3`, `U0-A`): `LoanPaymentRecorded` carries `loan_name: LoanName`; `ledger_events` converts it to `TransactionDescription` at the consumer boundary (preserving `ADR-0023` zero `ledger → debt` imports) and passes it to `Transaction::record_loan_payment_at`. `LoanPaymentLedgerized` carries `{ family_id, payment_id, transaction_id, occurred_at }` (no `loan_id`), so duplicate/sweep replays rebuild it directly from the persisted `Transaction`.
+2. **`LoanPaymentReversalLedgerized` carries `payment_id`** (`S4-P0-5`): Change 7 includes both `family_id: FamilyId` and `payment_id: LoanPaymentId` on `LoanPaymentReversalLedgerized` so `debt_events` updates `debt_loan_payments.reversal_transaction_id` by primary key `(family_id, id)`.
+3. **Payer rights helper** (`e4c9257`): Change 3 uses `domain::ledger::authorize_account_recording(actor: FamilyActor, account: &AccountAccess)`.

@@ -117,3 +117,12 @@ Family-defined kinds have `family_id` set to the creating family's UUID, `is_sys
 | Negative consequence "The seed migration must be maintained" | The seeder must be maintained; `migrate_runner` runs it on every deploy |
 | Compliance "must be inserted in the schema migration and must not be hard-coded in application code" | Seed rows live in the seeder (infrastructure code, not domain or API code) |
 | Compliance API list (`GET`, `POST`) | Change 2 adds `PUT` / `DELETE` for family kinds |
+
+---
+
+## Amendment 2026-12-08 — Pre-Implementation Alignment
+
+* **Status**: Accepted (by the human on 2026-12-08; see [`sprint_4_decisions.md`](../roadmap/sprint-4/sprint_4_decisions.md))
+
+1. **Seeded UUID version check** (`f1f4ca5`): `debt_loan_kinds.id` carries `CONSTRAINT debt_loan_kinds_id_uuid_v4`, so every deterministic `Uuid::from_u128` constant in `infrastructure/src/db/seed.rs` must carry RFC 9562 version nibble `4` and variant nibble `8..b` (verified via `LoanKindId::try_from_uuid`).
+2. **Authorization naming** (`e4c9257`): Change 4's `DomainAction::ManageLoans` is renamed to `FamilyMemberCapability::ManageLoans` (`FamilyActor` / `DEBT_ROUTE_POLICIES` in `api::auth`), and debt read uses `FamilyMemberCapability::ViewLoans` (`Role::assert_debt_access`).
