@@ -310,13 +310,14 @@ $loanCreate = Invoke-FlApi POST "/loans" -Token $ALICE_TOKEN -FamilyId $FAMILY_I
 }
 $LOAN_ID = $loanCreate.Body.id
 $loanGet = Invoke-FlApi GET "/loans/$LOAN_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
-"2. loan create=$($loanCreate.Status) get=$($loanGet.Status) source=$($loanGet.Body.balance_source) suggested_interest=$($loanGet.Body.suggested_next_payment.interest_portion.amount)"
+"2. loan create=$($loanCreate.Status) get=$($loanGet.Status) source=$($loanGet.Body.balance_source) due_day=$($loanGet.Body.payment_due_day) suggested_interest=$($loanGet.Body.suggested_next_payment.interest_portion.amount)"
 
 # 3. POST /loans/{id}/payments -> 201; identical replay -> 200 (same id)
 $payBody = @{
     amount = @{ amount = "250.00"; currency = "USD" }
     principal_portion = @{ amount = "240.00"; currency = "USD" }
     interest_portion = @{ amount = "10.00"; currency = "USD" }
+    purpose = "installment"   # required (IMP-4); an installment moves next_payment_date one period
     paid_at = $today; source_account_id = $ACC_ID; idempotency_key = [guid]::NewGuid().Guid
 }
 $pay1 = Invoke-FlApi POST "/loans/$LOAN_ID/payments" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $payBody
@@ -366,12 +367,13 @@ LOAN_BODY="$(jq -nc --arg k "$MORTGAGE_ID" --arg d "$TODAY" \
     next_payment_date:$d, opened_at:$d}')"
 fl_api POST /loans "$A" "$FAMILY_ID" "$LOAN_BODY"; S1=$STATUS; LOAN_ID="$(jq -r .id <<<"$BODY")"
 fl_api GET "/loans/$LOAN_ID" "$A" "$FAMILY_ID"
-echo "2. loan create=$S1 get=$STATUS source=$(jq -r .balance_source <<<"$BODY") suggested_interest=$(jq -r .suggested_next_payment.interest_portion.amount <<<"$BODY")"
+echo "2. loan create=$S1 get=$STATUS source=$(jq -r .balance_source <<<"$BODY") due_day=$(jq -r .payment_due_day <<<"$BODY") suggested_interest=$(jq -r .suggested_next_payment.interest_portion.amount <<<"$BODY")"
 
 # 3. POST /loans/{id}/payments -> 201; identical replay -> 200 (same id)
 PAY_BODY="$(jq -nc --arg acc "$ACC_ID" --arg d "$TODAY" --arg key "$(uuid)" \
   '{amount:{amount:"250.00",currency:"USD"}, principal_portion:{amount:"240.00",currency:"USD"},
-    interest_portion:{amount:"10.00",currency:"USD"}, paid_at:$d, source_account_id:$acc, idempotency_key:$key}')"
+    interest_portion:{amount:"10.00",currency:"USD"}, purpose:"installment",
+    paid_at:$d, source_account_id:$acc, idempotency_key:$key}')"   # purpose is required (IMP-4)
 fl_api POST "/loans/$LOAN_ID/payments" "$A" "$FAMILY_ID" "$PAY_BODY"; S1=$STATUS; PAY_ID="$(jq -r .id <<<"$BODY")"; RBAL="$(jq -r .remaining_balance.amount <<<"$BODY")"
 fl_api POST "/loans/$LOAN_ID/payments" "$A" "$FAMILY_ID" "$PAY_BODY"; S2=$STATUS; SAME="$([ "$(jq -r .id <<<"$BODY")" = "$PAY_ID" ] && echo true || echo false)"
 echo "3. pay=$S1 replay=$S2 same_id=$SAME loan_bal=$RBAL"
