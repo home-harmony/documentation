@@ -1,6 +1,6 @@
 # Live Smoke Tests — FamilyLedger on AWS
 
-Run these after a [first deployment](./aws-deployment-and-teardown.md#3-clean-end-to-end-bootstrap-from-zero-to-working-system), after an [upgrade](./aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-2-environment-to-sprint-3), or any time you want to prove a live `dev` environment works end to end. They need the session variables from the main runbook (`ENV`, `REGION`, `ACCOUNT_ID`, `USER_POOL_ID`, `CLIENT_ID`, `API_URL`, `CLOUDFRONT_URL`) — [Step 7](./aws-deployment-and-teardown.md#step-7-synchronize-all-3-stack-outputs-to-backendenvenv--smoke-check) shows how to load them. Every section has **PowerShell 7+** and **Bash / Zsh** versions (Bash needs `curl` and `jq`).
+Run these after a [first deployment](./aws-deployment-and-teardown.md#3-clean-end-to-end-bootstrap-from-zero-to-working-system), after an [upgrade](./aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-23-environment-to-sprint-4), or any time you want to prove a live `dev` environment works end to end. They need the session variables from the main runbook (`ENV`, `REGION`, `ACCOUNT_ID`, `USER_POOL_ID`, `CLIENT_ID`, `API_URL`, `CLOUDFRONT_URL`) — [Step 7](./aws-deployment-and-teardown.md#step-7-synchronize-all-3-stack-outputs-to-backendenvenv--smoke-check) shows how to load them. Every section has **PowerShell 7+** and **Bash / Zsh** versions (Bash needs `curl` and `jq`).
 
 > [!IMPORTANT]
 > **Send the Cognito `IdToken`, not the `AccessToken`.** `FamilyLedgerApi` validates `aud = CognitoWebAppClientId`, which Cognito puts only in the ID token (with `email_verified = true`). An access token fails at API Gateway with `401 Unauthorized`.
@@ -284,6 +284,128 @@ jq '.items[0] | {year_month, closing_balance, computed_at, as_of}' <<<"$BODY"
 ```
 
 Running `month_end_close` within the first 6 minutes of a UTC month logs `MonthNotClosed` and writes nothing. That is expected (ADR-0006 D7).
+
+### 2C. Debt Planner, Async Ledgerization & Payoff Plan (Sprint 4)
+
+Exercises `debt_planner_service` (`GET /loan-kinds`, `POST /loans`, `GET /loans/{id}` with `suggested_next_payment`, `POST /loans/{id}/payments` create + idempotent replay, `POST /loans/repayment-plan/generate`, `POST /loans/{id}/payments/{payment_id}/reverse`) plus asynchronous `ledger_events` and `debt_events` choreography (ADR-0009). Reuses `$FAMILY_ID`, `$ACC_ID`, and `$ALICE_TOKEN` (`$A`) from §2.
+
+<details open>
+<summary><strong>PowerShell</strong></summary>
+
+```powershell
+# 1. GET /loan-kinds -> 200 with >= 11 seeded system kinds
+$kinds = Invoke-FlApi GET "/loan-kinds" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$MORTGAGE_ID = ($kinds.Body.items | Where-Object { $_.code -eq "mortgage" -and $_.is_system }).id
+"1. loan-kinds -> $($kinds.Status) (system=$(($kinds.Body.items | Where-Object { $_.is_system }).Count))"
+
+# 2. POST /loans -> 201; GET /loans/{id} -> 200 (suggested_next_payment present, balance_source == "manual")
+$today = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
+$loanCreate = Invoke-FlApi POST "/loans" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    name = "Smoke Mortgage"; lender = "Demo Bank"; loan_kind_id = $MORTGAGE_ID
+    principal = @{ amount = "10000.00"; currency = "USD" }
+    current_balance = @{ amount = "1000.00"; currency = "USD" }
+    annual_interest_rate_percent = "12.00"
+    monthly_payment = @{ amount = "250.00"; currency = "USD" }
+    next_payment_date = $today; opened_at = $today
+}
+$LOAN_ID = $loanCreate.Body.id
+$loanGet = Invoke-FlApi GET "/loans/$LOAN_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"2. loan create=$($loanCreate.Status) get=$($loanGet.Status) source=$($loanGet.Body.balance_source) suggested_interest=$($loanGet.Body.suggested_next_payment.interest_portion.amount)"
+
+# 3. POST /loans/{id}/payments -> 201; identical replay -> 200 (same id)
+$payBody = @{
+    amount = @{ amount = "250.00"; currency = "USD" }
+    principal_portion = @{ amount = "240.00"; currency = "USD" }
+    interest_portion = @{ amount = "10.00"; currency = "USD" }
+    paid_at = $today; source_account_id = $ACC_ID; idempotency_key = [guid]::NewGuid().Guid
+}
+$pay1 = Invoke-FlApi POST "/loans/$LOAN_ID/payments" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $payBody
+$PAY_ID = $pay1.Body.id
+$payReplay = Invoke-FlApi POST "/loans/$LOAN_ID/payments" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $payBody
+"3. pay=$($pay1.Status) replay=$($payReplay.Status) same_id=$($pay1.Body.id -eq $payReplay.Body.id) loan_bal=$($pay1.Body.remaining_balance.amount)"
+
+# 4. Wait briefly for EventBridge -> SQS -> ledger_events -> debt_events choreography
+Start-Sleep -Seconds 5
+$payList = Invoke-FlApi GET "/loans/$LOAN_ID/payments" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$txList = Invoke-FlApi GET "/transactions?kind=loan_payment&limit=5" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$accAfterPay = Invoke-FlApi GET "/accounts/$ACC_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$pItem = ($payList.Body.items | Where-Object { $_.id -eq $PAY_ID })
+"4. ledger_status=$($pItem.ledger_status) linked_tx=$($pItem.linked_transaction_id) tx_desc=$($txList.Body.items[0].description) acc_bal=$($accAfterPay.Body.current_balance.amount)"
+
+# 5. POST /loans/repayment-plan/generate -> 200 (route wins over /loans/{id}, compute-only)
+$plan = Invoke-FlApi POST "/loans/repayment-plan/generate" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    strategy = "avalanche"; extra_budget = @{ amount = "100.00"; currency = "USD" }
+}
+"5. plan -> $($plan.Status) months=$($plan.Body.summary.months) baseline=$($plan.Body.baseline.months) interest_saved=$($plan.Body.interest_saved.amount)"
+
+# 6. POST /loans/{id}/payments/{payment_id}/reverse -> 200; wait 5s and verify loan & account balances restored
+$rev = Invoke-FlApi POST "/loans/$LOAN_ID/payments/$PAY_ID/reverse" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+Start-Sleep -Seconds 5
+$loanAfterRev = Invoke-FlApi GET "/loans/$LOAN_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$accAfterRev = Invoke-FlApi GET "/accounts/$ACC_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"6. reverse -> $($rev.Status) restored_loan_bal=$($loanAfterRev.Body.current_balance.amount) restored_acc_bal=$($accAfterRev.Body.current_balance.amount)"
+```
+
+</details>
+
+<details>
+<summary><strong>Bash / Zsh</strong> (needs <code>curl</code> and <code>jq</code>)</summary>
+
+```bash
+# 1. GET /loan-kinds -> 200 with >= 11 seeded system kinds
+fl_api GET /loan-kinds "$A" "$FAMILY_ID"
+MORTGAGE_ID="$(jq -r '.items[] | select(.code=="mortgage" and .is_system) | .id' <<<"$BODY")"
+echo "1. loan-kinds -> $STATUS (system=$(jq '[.items[] | select(.is_system)] | length' <<<"$BODY"))"
+
+# 2. POST /loans -> 201; GET /loans/{id} -> 200
+TODAY="$(date -u +%Y-%m-%d)"
+LOAN_BODY="$(jq -nc --arg k "$MORTGAGE_ID" --arg d "$TODAY" \
+  '{name:"Smoke Mortgage", lender:"Demo Bank", loan_kind_id:$k,
+    principal:{amount:"10000.00",currency:"USD"}, current_balance:{amount:"1000.00",currency:"USD"},
+    annual_interest_rate_percent:"12.00", monthly_payment:{amount:"250.00",currency:"USD"},
+    next_payment_date:$d, opened_at:$d}')"
+fl_api POST /loans "$A" "$FAMILY_ID" "$LOAN_BODY"; S1=$STATUS; LOAN_ID="$(jq -r .id <<<"$BODY")"
+fl_api GET "/loans/$LOAN_ID" "$A" "$FAMILY_ID"
+echo "2. loan create=$S1 get=$STATUS source=$(jq -r .balance_source <<<"$BODY") suggested_interest=$(jq -r .suggested_next_payment.interest_portion.amount <<<"$BODY")"
+
+# 3. POST /loans/{id}/payments -> 201; identical replay -> 200 (same id)
+PAY_BODY="$(jq -nc --arg acc "$ACC_ID" --arg d "$TODAY" --arg key "$(uuid)" \
+  '{amount:{amount:"250.00",currency:"USD"}, principal_portion:{amount:"240.00",currency:"USD"},
+    interest_portion:{amount:"10.00",currency:"USD"}, paid_at:$d, source_account_id:$acc, idempotency_key:$key}')"
+fl_api POST "/loans/$LOAN_ID/payments" "$A" "$FAMILY_ID" "$PAY_BODY"; S1=$STATUS; PAY_ID="$(jq -r .id <<<"$BODY")"; RBAL="$(jq -r .remaining_balance.amount <<<"$BODY")"
+fl_api POST "/loans/$LOAN_ID/payments" "$A" "$FAMILY_ID" "$PAY_BODY"; S2=$STATUS; SAME="$([ "$(jq -r .id <<<"$BODY")" = "$PAY_ID" ] && echo true || echo false)"
+echo "3. pay=$S1 replay=$S2 same_id=$SAME loan_bal=$RBAL"
+
+# 4. Wait briefly for EventBridge -> SQS -> ledger_events -> debt_events choreography
+sleep 5
+fl_api GET "/loans/$LOAN_ID/payments" "$A" "$FAMILY_ID"; PAY_RES="$BODY"
+fl_api GET "/transactions?kind=loan_payment&limit=5" "$A" "$FAMILY_ID"; TX_RES="$BODY"
+fl_api GET "/accounts/$ACC_ID" "$A" "$FAMILY_ID"
+echo "4. ledger_status=$(jq -r --arg id "$PAY_ID" '.items[] | select(.id==$id) | .ledger_status' <<<"$PAY_RES") tx_desc=$(jq -r '.items[0].description' <<<"$TX_RES") acc_bal=$(jq -r .current_balance.amount <<<"$BODY")"
+
+# 5. POST /loans/repayment-plan/generate -> 200 (static route wins over /loans/{id})
+fl_api POST /loans/repayment-plan/generate "$A" "$FAMILY_ID" '{"strategy":"avalanche","extra_budget":{"amount":"100.00","currency":"USD"}}'
+echo "5. plan -> $STATUS months=$(jq .summary.months <<<"$BODY") baseline=$(jq .baseline.months <<<"$BODY") interest_saved=$(jq -r .interest_saved.amount <<<"$BODY")"
+
+# 6. POST /loans/{id}/payments/{payment_id}/reverse -> 200; wait 5s and verify loan & account restored
+fl_api POST "/loans/$LOAN_ID/payments/$PAY_ID/reverse" "$A" "$FAMILY_ID"; S=$STATUS
+sleep 5
+fl_api GET "/loans/$LOAN_ID" "$A" "$FAMILY_ID"; LBAL="$(jq -r .current_balance.amount <<<"$BODY")"
+fl_api GET "/accounts/$ACC_ID" "$A" "$FAMILY_ID"
+echo "6. reverse -> $S restored_loan_bal=$LBAL restored_acc_bal=$(jq -r .current_balance.amount <<<"$BODY")"
+```
+
+</details>
+
+Confirm zero `ERROR` logs in `debt-planner-service`, `ledger-events`, and `debt-events`, check empty DLQs, and exercise a manual reconciliation sweep:
+
+```bash
+aws logs tail "/aws/lambda/familyledger-debt-planner-service-${ENV}" --since 10m --region "$REGION"
+aws logs tail "/aws/lambda/familyledger-ledger-events-${ENV}"        --since 10m --region "$REGION"
+aws logs tail "/aws/lambda/familyledger-debt-events-${ENV}"          --since 10m --region "$REGION"
+aws lambda invoke --function-name "familyledger-debt-events-${ENV}" --region "$REGION" \
+  --cli-binary-format raw-in-base64-out --payload '{"job":"reconciliation_sweep"}' /dev/stdout
+```
 
 ---
 

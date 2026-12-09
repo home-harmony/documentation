@@ -125,7 +125,7 @@ DELETE /transactions/{id}                         # Soft-delete transaction (set
 
 ### 2.5 Debt Planner & Repayment Optimizer (`debt_planner_service`)
 
-*Sprint 4, planned (slices B1–B8, [`sprint_4_plan.md`](../roadmap/sprint-4/sprint_4_plan.md)); not implemented yet. ADR-0007, ADR-0008, ADR-0009 (revisions 2026-12-04).*
+*Sprint 4 (`B0–B4, B6–B9`, [`sprint_4_plan.md`](../roadmap/sprint-4/sprint_4_plan.md)). ADR-0007, ADR-0008, ADR-0009 (revisions 2026-12-04 & 2026-12-08).*
 
 ```http
 GET    /loan-kinds                                   # Debt read: list system standard loan kinds + family custom loan kinds (ADR-0007)
