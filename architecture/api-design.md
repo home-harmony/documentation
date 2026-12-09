@@ -140,7 +140,7 @@ PUT    /loans/{id}                                   # ManageLoans: edit mutable
 DELETE /loans/{id}                                   # ManageLoans: soft-delete loan
 POST   /loans/{id}/payments                          # ViewLoans + ledger rights on payer account: record a payment (emits LoanPaymentRecorded)
 GET    /loans/{id}/payments                          # Debt read: payment history (keyset, ADR-0002)
-POST   /loans/{id}/payments/{payment_id}/reverse     # Sprint 4 stretch (B6): ViewLoans + ledger rights; reverse the latest non-reversed payment
+POST   /loans/{id}/payments/{payment_id}/reverse     # ViewLoans + ledger rights: reverse the latest non-reversed payment
 ```
 
 *Route precedence*: the static `/loans/repayment-plan/generate` route must win over `/loans/{id}` (pinned by a handler test). The stored-plan read `GET /loans/repayment-plan?strategy=…` (with `is_stale`) is **Sprint 5**; Sprint 4 has no stored plans.
@@ -162,7 +162,7 @@ POST   /loans/{id}/payments/{payment_id}/reverse     # Sprint 4 stretch (B6): Vi
 | `DELETE /loans/{id}` | `ManageLoans` | — | `204 No Content` *(already deleted → `410 LOAN_DELETED`)* | *(None)* |
 | `POST /loans/{id}/payments` | `ViewLoans` + ledger rights on `source_account_id` | `{ amount: { amount, currency }, principal_portion: { amount, currency }, interest_portion: { amount, currency }, paid_at: date, source_account_id: UUID, idempotency_key: UUID }` | `201 Created` (or `200 OK` on matching idempotent replay) `LoanPaymentResponse` *(`ledger_status: "pending"` until the ledger row exists)* | `LoanPaymentRecorded`, `LoanPaidOff` if the balance reaches `0` *(`0` on replay)* |
 | `GET /loans/{id}/payments` | Debt read | `?cursor=<b64>&limit=1..50` | `200 OK` `{ items: [LoanPaymentResponse], next_cursor, has_more }` | — |
-| `POST /loans/{id}/payments/{payment_id}/reverse` *(Sprint 4 stretch, B6)* | `ViewLoans` + ledger rights on the payment's `source_account_id` | — | `200 OK` `LoanPaymentResponse` *(reversal fields set; loan balance `+= principal_portion`, `next_payment_date` restored from `prev_next_payment_date`, `PaidOff → Active`)* | `LoanPaymentReversed` |
+| `POST /loans/{id}/payments/{payment_id}/reverse` | `ViewLoans` + ledger rights on the payment's `source_account_id` | — | `200 OK` `LoanPaymentResponse` *(reversal fields set; loan balance `+= principal_portion`, `next_payment_date` restored from `prev_next_payment_date`, `PaidOff → Active`)* | `LoanPaymentReversed` |
 | `POST /loans/repayment-plan/generate` | Debt read | `{ strategy: "avalanche" \| "snowball", extra_budget: { amount, currency } }` *(`extra_budget` in the family `home_currency`)* | `200 OK` `RepaymentPlanResponse` *(computed on demand, nothing stored; the UI calls once per strategy)* | — |
 
 **`LoanKindResponse` Schema**: `{ id: UUID, family_id: UUID | null, is_system: bool, code: string, name: string, deleted_at: ISO8601 | null }`.
@@ -175,7 +175,7 @@ POST   /loans/{id}/payments/{payment_id}/reverse     # Sprint 4 stretch (B6): Vi
 
 *Payment rules*: checked in this order — loan not deleted (`410 LOAN_DELETED`) and `Active` (`409 LOAN_NOT_ACTIVE`); payer account active, accessible and in the loan currency (`422 CURRENCY_MISMATCH`; cross-currency payments are Sprint 5); `principal_portion + interest_portion == amount` (`422 INVALID_PAYMENT_SPLIT`); `principal_portion ≤ current_balance` (`422 LOAN_OVERPAYMENT`). Idempotency follows §1 rule 3 (same contract as the ledger): replay with the same `(family_id, idempotency_key)` and payload → `200 OK`, different payload or caller → `409 IDEMPOTENCY_CONFLICT`. The ledger row (`kind = loan_payment`) is written asynchronously (ADR-0009); `POST /transactions` with `kind = loan_payment` stays `422`.
 
-*Reversal rules (stretch)*: only the latest non-reversed payment of the loan (`409 PAYMENT_NOT_LATEST`); already reversed → `409 PAYMENT_ALREADY_REVERSED`.
+*Reversal rules*: only the latest non-reversed payment of the loan (`409 PAYMENT_NOT_LATEST`); already reversed → `409 PAYMENT_ALREADY_REVERSED`.
 
 *Plan rules*: `Paused` and deleted loans are excluded; loans in other currencies are converted at the latest stored rate, and any missing pair → `422 EXCHANGE_RATE_UNAVAILABLE` listing the pairs (rates arrive in Sprint 5); if nothing pays off within 600 months → `422 PLAN_HORIZON_EXCEEDED`.
 
