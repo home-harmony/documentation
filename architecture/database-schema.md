@@ -218,10 +218,15 @@ CREATE TABLE debt_loan_payments (
   idempotency_key       UUID          NOT NULL,
   source_account_id       UUID        NOT NULL, -- Sprint 4 (B0): payer account
   recorded_by             UUID        NOT NULL, -- Sprint 4 (B0): member who recorded the payment
+  purpose                 VARCHAR(16) NOT NULL CHECK (purpose IN ('installment','extra')), -- IMP-3 (LN-18)
   prev_next_payment_date  DATE        NOT NULL, -- Sprint 4 (B0): restored by a reversal
+  prev_payment_due_day    SMALLINT    NOT NULL CHECK (prev_payment_due_day BETWEEN 1 AND 31), -- IMP-4 (LN-28)
   reversed_at             TIMESTAMPTZ,          -- Sprint 4 (B0/B6): set by a reversal
   reversed_by             UUID,                 -- Sprint 4 (B0/B6)
   reversal_transaction_id UUID,                 -- Sprint 4 (B0/B6): set when the ledger Reversal row exists
+  ledger_attempts         SMALLINT    NOT NULL DEFAULT 0 CHECK (ledger_attempts >= 0), -- IMP-12 (LN-51)
+  last_republished_at     TIMESTAMPTZ,          -- IMP-12 (LN-51): sweep fairness order
+  ledger_failed_at        TIMESTAMPTZ,          -- IMP-12 (LN-51): set after 8 republishes
   UNIQUE (family_id, idempotency_key),
   FOREIGN KEY (family_id, loan_id) REFERENCES debt_loans(family_id, id),
   FOREIGN KEY (family_id, linked_transaction_id) REFERENCES ledger_transactions(family_id, id),
@@ -233,6 +238,8 @@ CREATE TABLE debt_loan_payments (
 ```
 
 *Sprint 4 (`B0` — `S4-P0-15` = B)*: the six marked columns and four FKs live **in the original** `20260616000010_create_debt_loan_payments.sql` (and `20260616000027_idx_loan_payments.sql` indexes `(family_id, loan_id, paid_at, id)` for tenant-qualified keyset pagination), keeping the base table schema at 18 tables plus two async reconciliation-sweep indexes added in `B9` (`20261209000001`–`20261209000002`, total **44** migrations / **26** async indexes). `NOT NULL` works because the table is created fresh on a reset/empty cluster ([`aws-deployment-and-teardown.md` §4.4](../deployment/aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-23-environment-to-sprint-4)).
+
+*Implementation decisions (2026-12-09, `IMP-0`)*: `purpose`, `prev_payment_due_day` and the ledger sync bookkeeping (`ledger_attempts`, `last_republished_at`, `ledger_failed_at`) were also added **in place** to the same migration (dev schema re-created; still **44** migrations / **26** async indexes). The bookkeeping is persistence-only: the reconciliation sweep increments `ledger_attempts` and stamps `last_republished_at` on each republish, sets `ledger_failed_at` instead after `8` attempts, and a successful link (`linked_transaction_id` or `reversal_transaction_id`) resets all three (`LN-51`). `ledger_status` on the API is `"failed"` if `ledger_failed_at` is set, else `"ledgerized"` if `linked_transaction_id` is set, else `"pending"`.
 
 #### `debt_repayment_plans`
 ```sql
@@ -424,8 +431,8 @@ CREATE INDEX ASYNC idx_tx_account_dst_deleted ON ledger_transactions (family_id,
 CREATE INDEX ASYNC idx_loan_kinds_family ON debt_loan_kinds (family_id);
 CREATE INDEX ASYNC idx_loans_family ON debt_loans (family_id, status);
 CREATE INDEX ASYNC idx_loan_payments ON debt_loan_payments (family_id, loan_id, paid_at, id); -- Sprint 4 B0 tenant-qualified keyset index
-CREATE INDEX ASYNC idx_loan_payments_pending_ledger ON debt_loan_payments (linked_transaction_id, created_at, id); -- Sprint 4 debt_events pending ledgerization sweep
-CREATE INDEX ASYNC idx_loan_payments_pending_reversal ON debt_loan_payments (reversal_transaction_id, reversed_at, id); -- Sprint 4 debt_events pending reversal sweep
+CREATE INDEX ASYNC idx_loan_payments_pending_ledger ON debt_loan_payments (linked_transaction_id, ledger_failed_at, last_republished_at, created_at, id); -- Sprint 4 debt_events pending ledgerization sweep (LN-51 order)
+CREATE INDEX ASYNC idx_loan_payments_pending_reversal ON debt_loan_payments (reversal_transaction_id, ledger_failed_at, last_republished_at, created_at, id); -- Sprint 4 debt_events pending reversal sweep (LN-51 order)
 
 -- 6. Recurring Payments
 CREATE INDEX ASYNC idx_recurring_family ON recurring_payments (family_id, is_active);

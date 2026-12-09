@@ -19,8 +19,8 @@ Start here to deploy, update or tear down HomeHarmony / FamilyLedger (backend **
 | **First deployment** of a new environment (`dev` / `staging` / `prod`) | [`aws-deployment-and-teardown.md` §2–§3](./aws-deployment-and-teardown.md) |
 | **Routine redeploy** of backend services or the SPA | [`aws-deployment-and-teardown.md` §4.1 / §4.1B](./aws-deployment-and-teardown.md#41-routine-backend-service-deployments-services-stack-only) |
 | **New SQL migrations** | [`aws-deployment-and-teardown.md` §4.2](./aws-deployment-and-teardown.md#42-applying-new-schema-migrations) |
-| **Upgrade an existing Sprint 2/3 environment to Sprint 4** (one-time schema recreate; adds `debt_planner_service`, `ledger_events` & `debt_events` choreography + DLQs/sweep, `accounts_service`, `ledger_service`, `snapshot_worker`, `42` consolidated migrations, extra DB `GRANT`) | [`aws-deployment-and-teardown.md` §4.4](./aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-23-environment-to-sprint-4) |
-| **Debt choreography, DLQs & reconciliation sweep** (`ledger_events` / `debt_events` redrive, `StalePendingLoanPayments` alarm) | [`aws-deployment-and-teardown.md` §4.8](./aws-deployment-and-teardown.md#48-debt-choreography-dlqs--reconciliation-sweep-operations-ledger_events--debt_events) |
+| **Upgrade an existing Sprint 2/3 environment to Sprint 4** (one-time schema recreate; adds `debt_planner_service`, `ledger_events` & `debt_events` choreography + DLQs/sweep, `accounts_service`, `ledger_service`, `snapshot_worker`, `44` consolidated migrations, extra DB `GRANT`) | [`aws-deployment-and-teardown.md` §4.4](./aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-23-environment-to-sprint-4) |
+| **Debt choreography, DLQs & reconciliation sweep** (`ledger_events` / `debt_events` redrive, `StalePendingLoanPayments` and `FailedLoanPaymentLedgerizations` alarms, failed-ledgerization reset) | [`aws-deployment-and-teardown.md` §4.8](./aws-deployment-and-teardown.md#48-debt-choreography-dlqs--reconciliation-sweep-operations-ledger_events--debt_events) |
 | **Verify a live deployment** (test users, API script, browser checklist) | [`smoke-tests.md`](./smoke-tests.md) |
 | **Recreate stacks** but keep the database | [`aws-deployment-and-teardown.md` §4.5](./aws-deployment-and-teardown.md#45-clean-3-stack-recreation-preserving-existing-aurora-dsql-cluster) |
 | **Delete everything** (`$0.00` leftovers) | [`aws-deployment-and-teardown.md` §5](./aws-deployment-and-teardown.md#5-complete-teardown-zero-leftover-resources--000-guarantee) |
@@ -39,7 +39,7 @@ One Aurora DSQL cluster plus three SAM stacks, deployed in dependency order (`se
 | 1 | Create the Aurora DSQL cluster (AWS CLI) | — | Database endpoint |
 | 2 | Deploy `familyledger-core-{env}` | `backend/` | Cognito, S3 SPA bucket, CloudFront |
 | 3 | Deploy `familyledger-data-{env}` | `backend/` | EventBridge bus, IAM roles, `migrate` Lambda |
-| 4 | Invoke the `migrate` Lambda | `backend/` | Schema + seed data (`42` consolidated migrations, `16` system categories, `11` system loan kinds) |
+| 4 | Invoke the `migrate` Lambda | `backend/` | Schema + seed data (`44` consolidated migrations, `16` system categories, `11` system loan kinds) |
 | 5 | Create the least-privilege `familyledger_app` DB role | — | Runtime DB access for the service Lambdas |
 | 6 | Deploy `familyledger-services-{env}` | `backend/` | HTTP API Gateway + `family`, `accounts`, `ledger`, `debt_planner` Lambdas, `ledger_events` + `debt_events` choreography workers & sweep, and `snapshot_worker` + SQS/DLQ/schedules |
 | 7 | Copy stack outputs into your local `.env.{env}` and smoke-check the API | `backend/` | API URL, Cognito IDs |
