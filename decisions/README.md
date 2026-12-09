@@ -36,6 +36,7 @@ An **Architectural Decision Record (ADR)** is a lightweight document capturing a
 | [0021](0021-angular-spa-architecture-and-ui-library.md) | Angular Web SPA Architecture, UI Component Library, and Cognito Auth Flow | **Accepted** | 2026-11-26 |
 | [0022](0022-frontend-web-structure-and-styling.md) | Frontend Web Module Organization, Suffixless Role Folders, and Three-Layer Styling | **Accepted** | 2026-11-27 |
 | [0023](0023-domain-crate-bounded-context-modules.md) | Domain Crate Organized as Bounded-Context Modules | **Accepted** | 2026-12-04 |
+| [0024](0024-retain-angular-over-svelte.md) | Retain Angular for the Web SPA After the Svelte 5 Spike | **Accepted** | 2026-12-09 |
 
 ---
 

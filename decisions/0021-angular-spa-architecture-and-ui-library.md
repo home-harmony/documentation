@@ -3,6 +3,7 @@
 * **Status**: Accepted
 * **Date**: 2026-11-26
 * **Deciders**: Project Owner / HomeHarmony Engineering Team
+* **Confirmed by**: [ADR-0024](0024-retain-angular-over-svelte.md) (Svelte 5 spike, 2026-12-09)
 * **Research**: [Angular UI Libraries for FamilyLedger: Five Newer Candidates](../research/Angular%20UI%20Libraries%20for%20FamilyLedger%20Five%20Newer%20Candidates.md)
 
 ---
