@@ -33,7 +33,7 @@ Dependency rule (acyclic):
 | `accounts` | `shared_kernel` |
 | `ledger` | `shared_kernel`, `accounts` |
 | `debt` | `shared_kernel`, `accounts`, `ledger` |
-| `debt::repayment` (sub-module) | `shared_kernel` only |
+| `debt::repayment` (sub-module) | `shared_kernel` only *(+ crate-root `errors`, [amendment 2026-12-09](#amendment-2026-12-09--debtrepayment-may-use-the-root-errors-module))* |
 
 Cycle-breaking: `LedgerMovement` is owned by `accounts::ports` (the producer of the data); `AccountAccess` / `AccountAccessReader` are owned by `ledger::ports` (the consumer). `DomainError` and `DomainEvent` stay at the crate root for now; splitting them per context is a separate, optional change.
 
@@ -41,7 +41,7 @@ Debt rules (Sprint 4, [`S4-P0-16`](../roadmap/sprint-4/sprint_4_plan.md)):
 
 * `debt` reuses `ledger::{AccountAccessReader, ExchangeRateReader, FamilyCurrencyReader}` and `accounts::AccountKind` rather than owning copies. The ledger-rights check (`LD-21`) is a public `ledger` function that `debt` calls.
 * `ledger` never imports `debt`. Ledger constructors for loan payments (`Transaction::record_loan_payment_at`, `reverse_loan_payment_at`) take `LoanPaymentId` (a `shared_kernel` id) and ledger/kernel values; Debt events are variants of the root `DomainEvent`.
-* `debt::repayment` (the payoff engine) is pure computation and imports only `shared_kernel`, so it can be tested and later moved on its own.
+* `debt::repayment` (the payoff engine) is pure computation and imports only `shared_kernel` *(and the crate-root `errors` module — amendment 2026-12-09)*, so it can be tested and later moved on its own.
 * Debt-owned ports (`LoanKindRepository`, `LoanRepository`, `LinkedObligationsReader`, later `RepaymentPlanRepository`, `LinkedAccountBalanceReader`) live in `debt::ports`.
 
 ### Positive Consequences
@@ -58,3 +58,10 @@ Debt rules (Sprint 4, [`S4-P0-16`](../roadmap/sprint-4/sprint_4_plan.md)):
 * `domain/tests/module_boundaries.rs` fails CI if a context imports a module outside the table above, or if the table gains a cycle. It also enforces the `debt::repayment` sub-module row (added in Sprint 4 B0).
 * `domain/tests/event_wire_format.rs` pins the serialized form of every `DomainEvent` (golden JSON, `event_type` tag, snake_case).
 * `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` must stay green with identical test counts across the refactor.
+
+---
+
+## Amendment 2026-12-09 — `debt::repayment` may use the root `errors` module
+
+* **Context**: the payoff engine returns `Result<_, DomainError>` (overflow and validation errors), and `DomainError` stays at the crate root (see above). Sprint 4 B7 therefore implemented the sub-module rule as "`shared_kernel` and the crate-root `errors` module".
+* **Rule as enforced** (`domain/tests/module_boundaries.rs`, `debt_repayment_only_imports_shared_kernel`): files under `domain/src/debt/repayment/` may import `crate::shared_kernel` and `crate::errors` only, and may not use `super::`. The table row `debt::repayment | shared_kernel only` and the Debt rule "imports only `shared_kernel`" above are read with this addition. `errors` is not a bounded context and imports no context module, so the engine stays pure and movable.

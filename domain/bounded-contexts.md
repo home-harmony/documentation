@@ -28,8 +28,8 @@
 | Identity & Family | `family` | `shared_kernel` |
 | Payment Cards & Accounts | `accounts` | `shared_kernel` |
 | Ledger Core | `ledger` | `shared_kernel`, `accounts` |
-| Debt Planner *(Sprint 4, planned B0)* | `debt` | `shared_kernel`, `accounts`, `ledger` |
-| Debt Planner — payoff engine *(Sprint 4, planned B7)* | `debt::repayment` (sub-module) | `shared_kernel` only |
+| Debt Planner *(Sprint 4, B0)* | `debt` | `shared_kernel`, `accounts`, `ledger` |
+| Debt Planner — payoff engine *(Sprint 4, B7)* | `debt::repayment` (sub-module) | `shared_kernel` and the crate-root `errors` module (`DomainError`) only |
 
 `ledger` never imports `debt`. Other contexts are not yet implemented; each will get a sibling module following the same rule.
 
@@ -54,7 +54,7 @@ User identity mapping from AWS Cognito `sub`, family workspace aggregate root, a
 - `ViewAllTransactions` — see all family transactions, not just own
 - `ViewAllAccounts` — see all family accounts, not just own
 - `ManageOwnAccounts` — add/edit/delete own payment instruments
-- `ViewLoans` — see loans and debt repayment plans (writing loans and kinds needs `FamilyMemberCapability::ManageLoans`, Owner/Member only — Sprint 4, planned)
+- `ViewLoans` — see loans and debt repayment plans (writing loans and kinds needs `FamilyMemberCapability::ManageLoans`, Owner/Member only — Sprint 4)
 - `ViewBudget` — see monthly budget and envelopes
 - `ViewReports` — see analytics and family-level summaries
 
@@ -62,11 +62,11 @@ Role-fixed `FamilyMemberCapability` rights (never delegatable to `Role::Guest`):
 - `ViewFamilyWorkspace` — read family profile and active member roster (all active members)
 - `ManageFamily` — update family profile, invite members, change roles, remove members (`Owner` only)
 - `ManageAnyAccount` — register, update, or soft-delete any member's payment account (`Owner` only)
-- `ManageLoans` — create/edit/delete loans and custom loan kinds (`Owner` / `Member` only — Sprint 4, planned)
+- `ManageLoans` — create/edit/delete loans and custom loan kinds (`Owner` / `Member` only — Sprint 4)
 
 Predefined roles have fixed capability sets (not configurable; resolved once into `FamilyActor`):
-- **`Owner`**: all 8 ledger/view capabilities + `ViewFamilyWorkspace` + `ManageFamily` + `ManageAnyAccount` + `ManageLoans` *(Sprint 4, planned)*
-- **`Member`**: all 8 ledger/view capabilities + `ViewFamilyWorkspace` + `ManageLoans` *(Sprint 4, planned)*
+- **`Owner`**: all 8 ledger/view capabilities + `ViewFamilyWorkspace` + `ManageFamily` + `ManageAnyAccount` + `ManageLoans` *(Sprint 4)*
+- **`Member`**: all 8 ledger/view capabilities + `ViewFamilyWorkspace` + `ManageLoans` *(Sprint 4)*
 - **`Child`**: `RecordOwnTransactions` + `ManageOwnAccounts` (own accounts only) + `ViewFamilyWorkspace`
 - **`Guest`**: `ViewFamilyWorkspace` + Owner-configured subset of the 8 `GuestPermission` flags, set at invite time (stored as JSON array on `FamilyMember`; UI label `"Guest"` / `«Гость»`).
 *(Composite HTTP route-entry gates such as `AnyOf([ViewAllAccounts, ManageOwnAccounts])` live in `api::auth::RouteAccessPolicy`, outside `domain`.)*
@@ -118,8 +118,8 @@ Double-entry compatible financial movement recording and category management. Ma
   - `recorded_by: MemberId`
   - `kind: TransactionKind` (`Income`, `Expense`, `Transfer`, `CashWithdrawal`, `LoanPayment`, `Reversal`)
     - *`CashWithdrawal`: Outflow from a non-cash account (`CreditCard`, `DebitCard`, `BankAccount`) into a `Cash` account (supports same-currency and cross-currency ATM withdrawals).*
-    - *`LoanPayment`: Outflow from the payer account recorded when a loan payment is made, built only by `Transaction::record_loan_payment_at` from `LoanPaymentRecorded` (`idempotency_key = payment_id`, no destination until Sprint 5).*
-    - *`Reversal`: Negates a superseded transaction as part of `TransactionAmendment` by swapping `source_account_id` ↔ `destination_account_id` (and `amount` ↔ `destination_amount` on cross-currency rows). A `LoanPaymentReversal` writes a standalone `Reversal` of a `loan_payment` row with no corrected row (`Transaction::reverse_loan_payment_at`, Sprint 4 stretch).*
+    - *`LoanPayment`: Outflow from the payer account recorded when a loan payment is made, built only by `Transaction::record_loan_payment_at` from `LoanPaymentRecorded` (`idempotency_key = derive_loan_payment_idempotency_key(family_id, payment_id)` — ADR-0009 amendment 2026-12-09; no destination until Sprint 5).*
+    - *`Reversal`: Negates a superseded transaction as part of `TransactionAmendment` by swapping `source_account_id` ↔ `destination_account_id` (and `amount` ↔ `destination_amount` on cross-currency rows). A `LoanPaymentReversal` writes a standalone `Reversal` of a `loan_payment` row with no corrected row (`Transaction::reverse_loan_payment_at`, Sprint 4 B6).*
   - `amount: PositiveMoney` (strictly `> 0`, in source currency — or destination currency for external `Income` / `Reversal` inflows)
   - `destination_amount: Option<PositiveMoney>` -- required iff source and destination account currencies differ on `Transfer`, `CashWithdrawal`, or their `Reversal`; forbidden when currencies match.
   - `source_account_id: Option<AccountId>`
@@ -144,9 +144,9 @@ Double-entry compatible financial movement recording and category management. Ma
 Active loan registry, loan payments, and repayment plan generation (Avalanche vs. Snowball, with a minimum-only baseline).
 *Note: Sprint 4 covers **unlinked** loans only. Linking a `CreditCard` account to a loan (`linked_account_id`) arrives in Sprint 5; the linked loan's balance is then derived at read time from the card's ledger balance, not synced by events (ADR-0014, `S4-P0-2`).*
 
-### Code layout *(Sprint 4, planned — B0 scaffolds it; ADR-0023)*
-- `domain/src/debt/`: `loan_kind.rs` (`LoanKind`), `loan.rs` (`Loan` with the `LoanPayment` child), `ports.rs`, `value_objects/` (`LoanName`, `LenderName`, `LoanKindName`, `AnnualInterestRate`), `repayment/` (payoff engine: `RepaymentPlanCalculator`, `Strategy`, `MonthlyProjection`, `LoanPayoffSummary`, `PlanSummary`).
-- Imports: `debt` → `shared_kernel`, `accounts`, `ledger`; `debt::repayment` → `shared_kernel` only; `ledger` never imports `debt` (enforced by `domain/tests/module_boundaries.rs`).
+### Code layout *(Sprint 4, implemented — B0 scaffolded it; ADR-0023)*
+- `domain/src/debt/`: `loan_kind.rs` (`LoanKind`), `loan.rs` (`Loan`), `loan_payment.rs` (its `LoanPayment` child, `PaymentPurpose`), `ports.rs`, `value_objects/` (`LoanName`, `LenderName`, `LoanKindName`, `AnnualInterestRate`, `LoanStatus`), `repayment/` (payoff engine: `RepaymentPlanCalculator`, `Strategy`, `MonthlyProjection`, `LoanPayoffSummary`, `PlanSummary`, `PlanResult`).
+- Imports: `debt` → `shared_kernel`, `accounts`, `ledger`; `debt::repayment` → `shared_kernel` and the crate-root `errors` module (`DomainError`) only; `ledger` never imports `debt` (enforced by `domain/tests/module_boundaries.rs`).
 - Reused ports (not copied): `ledger::{AccountAccessReader, ExchangeRateReader, FamilyCurrencyReader}`, `accounts::AccountKind`, and `ledger::authorize_account_recording(actor: FamilyActor, account: &AccountAccess)` (`LD-12`/`LD-21`) for the payer-account check.
 - Debt-owned ports in `debt::ports`: `LoanKindRepository`, `LoanRepository`, `LinkedObligationsReader` (returns `0` until Sprint 5). Sprint 5 adds `RepaymentPlanRepository`, `LinkedAccountBalanceReader`.
 - Debt errors and events stay in the crate-root `DomainError` / `DomainEvent` (`S4-P0-17`).
@@ -158,11 +158,12 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
   - `family_id: FamilyId`
   - `name: LoanName` (`1..=200` chars), `lender: Option<LenderName>` (`1..=200` chars)
   - `loan_kind_id: LoanKindId`
-  - `principal: PositiveMoney` (immutable), `current_balance: NonNegativeMoney` (`Money<NonNegative>`, `>= 0`)
+  - `principal: PositiveMoney` (immutable), `current_balance: NonNegativeMoney` (`Money<NonNegative>`, `>= 0`; `PositiveMoney` at registration, `IMP-1`; may exceed `principal`, `IMP-2`)
   - `annual_interest_rate: AnnualInterestRate` (stored as a fraction, `0 ..= 9.999999`)
   - `monthly_payment: PositiveMoney` (minimum payment)
   - `next_payment_date: NaiveDate`, `opened_at: NaiveDate` (immutable), `expected_payoff_date: Option<NaiveDate>`
-  - `status: LoanStatus` (`Active`, `PaidOff`, `Paused`) — `Active ↔ Paused` by edit; `PaidOff` only by a payment, left only by a reversal
+  - `payment_due_day: u8` (`1..=31`) — the bank's contract day; optional input on create/update (derived from `next_payment_date.day()` when omitted), validated as `next_payment_date.day() == min(payment_due_day, last_day_of(month))` (`422 INVALID_PAYMENT_DUE_DAY`), always returned (`IMP-3`, `LN-49`)
+  - `status: LoanStatus` (`Active`, `PaidOff`, `Paused`) — `Active ↔ Paused` by edit; `PaidOff` only by a payment, left only by a reversal; a `PaidOff` loan stays editable while its status stays `PaidOff` (`IMP-6`)
   - `linked_account_id: Option<AccountId>` -- always `None` in Sprint 4 (rejected on the API); Sprint 5 links a `CreditCard` account and derives the balance from it (ADR-0014).
   - *`principal`, `current_balance`, `monthly_payment` share the loan currency (immutable).*
 - **`LoanPayment` (Child Entity of Loan)**:
@@ -172,11 +173,13 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
   - `paid_at: NaiveDate`
   - `amount: PositiveMoney`
   - `principal_portion: NonNegativeMoney`, `interest_portion: NonNegativeMoney`, `remaining_balance: NonNegativeMoney` (all `Money<NonNegative>`, `>= 0`)
-  - `source_account_id: AccountId` -- payer account, same currency as the loan *(Sprint 4, planned)*
-  - `recorded_by: MemberId` *(Sprint 4, planned)*
-  - `prev_next_payment_date: NaiveDate` -- restored by a reversal *(Sprint 4, planned)*
+  - `source_account_id: AccountId` -- payer account, same currency as the loan *(Sprint 4)*
+  - `recorded_by: MemberId` *(Sprint 4)*
+  - `purpose: PaymentPurpose` (`installment` | `extra`) -- an `installment` covers exactly one scheduled due date (`next_payment_date` advances one period on `payment_due_day`); an `extra` never moves the schedule; `paid_at` plays no role (`IMP-4`, `LN-18`) *(Sprint 4)*
+  - `prev_next_payment_date: NaiveDate`, `prev_payment_due_day: u8` -- restored by a reversal *(Sprint 4)*
   - `linked_transaction_id: Option<TransactionId>` -- set after LoanPaymentLedgerized event
-  - `reversed_at: Option<DateTime<Utc>>`, `reversed_by: Option<MemberId>`, `reversal_transaction_id: Option<TransactionId>` -- set by `LoanPaymentReversal` *(Sprint 4 stretch)*
+  - `reversed_at: Option<DateTime<Utc>>`, `reversed_by: Option<MemberId>`, `reversal_transaction_id: Option<TransactionId>` -- set by the reversal (`LoanPaymentReversed`, then `LoanPaymentReversalLedgerized`) *(Sprint 4, implemented in B6)*
+  - `ledger_attempts`, `ledger_failed_at` -- sweep bookkeeping; the API exposes `ledger_status: "pending" | "ledgerized" | "failed"` (`IMP-12`, `LN-51`) *(Sprint 4)*
   - `idempotency_key: Uuid`
   - `created_at: DateTime<Utc>`
   - *Invariants: `principal_portion + interest_portion == amount`; `principal_portion <= current_balance`. Created only by `Loan::record_payment_at`, reversed only by `Loan::reverse_latest_payment_at` (latest non-reversed payment only).*
@@ -189,11 +192,10 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
   - *System kinds: mortgage, car_loan, personal_loan, credit_card, student_loan, medical_debt, payday_loan, heloc, business_loan, family_loan, other. Seeded by the Rust seeder in `migrate_runner`; read-only. Family kinds can be renamed and soft-deleted.*
 - **`RepaymentPlan` (Read Model / Domain Service Output)**:
   - Output of `RepaymentPlanCalculator` (`debt::repayment`). **Sprint 4: computed on demand and not stored**; `debt_repayment_plans` stays unused. Stored plans with `is_stale` arrive in Sprint 5 (`PlanId`, UUID v7).
-  - `strategy: RepaymentStrategy` (`Avalanche`, `Snowball`)
-  - `extra_monthly_budget: NonNegativeMoney` (`>= 0`, in the family `home_currency`)
-  - `projection: Vec<MonthlyProjection>`
-  - `estimated_payoff_date: NaiveDate`
-  - `total_interest_saved: NonNegativeMoney` (`>= 0`, vs. the minimum-only baseline)
+  - Input (`RepaymentPlanInput` / `POST /loans/repayment-plan/generate`): `strategy: Strategy` (`avalanche`, `snowball`), `extra_budget: NonNegativeMoney` (`>= 0`, in the family `home_currency` = `plan_currency`). Loans in other currencies are converted with the latest stored rate, rounded half-even to 2 dp with a `0.01` floor for any non-zero amount (`IMP-10`, `LN-45`).
+  - Output (`PlanResult` / `RepaymentPlanResponse`): `strategy`, `plan_currency: CurrencyCode`, `summary` and `baseline: PlanSummary` (`months: u32`, `total_interest: NonNegativeMoney`, `payoff_month: YearMonth | null`), `interest_saved: SignedMoney` (`baseline.total_interest − summary.total_interest`), `months_saved: i32`, `loan_summaries: Vec<LoanPayoffSummary>` (per loan: `payoff_month: YearMonth | null`, `payoff_month_index`, `total_interest`, `total_paid`, `remaining_balance`, `negative_amortization: bool`), `projections: Vec<MonthlyProjection>` (per month and loan: `starting_balance`, `interest`, `principal: SignedMoney` — negative when the payment is below the interest —, `payment`, `ending_balance`), `excluded_loans` (non-active loans with their `PlanLoanStatus`: `paused`, `paid_off`, `deleted`; `LN-40`).
+  - A plan in which nothing pays off within the 600-month horizon is still `200`: unpaid loans have `payoff_month: null` and `negative_amortization` where it applies; there is no `PLAN_HORIZON_EXCEEDED` (`IMP-15`).
+  - *Superseded field names (pre-Sprint 4 sketch): `RepaymentStrategy` → `Strategy`, `extra_monthly_budget` → `extra_budget`, `projection` → `projections`, `estimated_payoff_date: NaiveDate` → `summary.payoff_month: Option<YearMonth>`, `total_interest_saved: NonNegativeMoney` → `interest_saved: SignedMoney`.*
 
 ---
 

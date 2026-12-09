@@ -45,10 +45,10 @@ Sprint 7 (Week 16)    ──► E2E Test Suite, Multi-Tenant Security Audit, Loa
 * **LoanPayment Child Entity**: Dedicated child entity enforcing `principal_portion + interest_portion == amount` invariant (ADR-0008).
 * **Event-Driven Ledgerization**: `LoanPaymentRecorded` $\rightarrow$ EventBridge $\rightarrow$ `ledger_service` creates `loan_payment` transaction $\rightarrow$ `LoanPaymentLedgerized` (ADR-0009).
 * **Debt Payoff Engine**: Automated Avalanche and Snowball optimization algorithms factoring in composite `DebtServiceCost`. 95%+ unit test coverage. Plans computed on demand (stored plans move to Sprint 5).
-* *Moved to Sprint 5 by the Sprint 4 cut line:* credit-card debt linking, stored plans with staleness, planner chart; payment reversal is Sprint 4 stretch.
+* *Moved to Sprint 5 by the Sprint 4 cut line:* credit-card debt linking, stored plans with staleness, planner chart. Payment reversal (planned as Sprint 4 stretch) shipped in Sprint 4 (B6).
 
 ### Sprint 5 (2 Weeks)
-* **Debt Planner carry-over (from Sprint 4)**: Credit card debt linking (`linked_account_id`) with the loan balance **derived** from the card's ledger balance (ADR-0014, revision pending), stored repayment plans with staleness, planner chart, payment reversal if not shipped in Sprint 4.
+* **Debt Planner carry-over (from Sprint 4)**: Credit card debt linking (`linked_account_id`) with the loan balance **derived** from the card's ledger balance (ADR-0014, revision pending), stored repayment plans with staleness, planner chart.
 * **Recurring Payments Context**: Utilities, subscriptions, rent registry, and loan-bound insurance (`linked_loan_id`, ADR-0010).
 * **Monthly Budget & Governance**: `MonthlyBudget` lifecycle (`Draft` $\rightarrow$ `Active`) with Owner review, limit adjustments, and formal approval endpoint (`POST /budget/{y}/{m}/approve`, ADR-0013).
 * **Future Planning Context**: Savings goals timelines and `GoalContribution` child entity tracking.
