@@ -194,6 +194,8 @@ CREATE TABLE debt_loans (
   status                VARCHAR(20)   NOT NULL DEFAULT 'active' CHECK (status IN ('active','paid_off','paused')),
   created_at            TIMESTAMPTZ   NOT NULL DEFAULT now(),
   deleted_at            TIMESTAMPTZ,
+  CONSTRAINT debt_loans_same_currency
+    CHECK (principal_currency = balance_currency AND balance_currency = monthly_payment_curr),
   UNIQUE (family_id, id),
   FOREIGN KEY (family_id, linked_account_id) REFERENCES payment_accounts(family_id, id)
 );
@@ -230,7 +232,7 @@ CREATE TABLE debt_loan_payments (
 );
 ```
 
-*Sprint 4 (`B0` — `S4-P0-15` = B)*: the six marked columns and four FKs live **in the original** `20260616000010_create_debt_loan_payments.sql` (and `20260616000027_idx_loan_payments.sql` indexes `(family_id, loan_id, paid_at, id)` for tenant-qualified keyset pagination), keeping the migration count at **42**. `NOT NULL` works because the table is created fresh on a reset/empty cluster ([`aws-deployment-and-teardown.md` §4.4](../deployment/aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-23-environment-to-sprint-4)).
+*Sprint 4 (`B0` — `S4-P0-15` = B)*: the six marked columns and four FKs live **in the original** `20260616000010_create_debt_loan_payments.sql` (and `20260616000027_idx_loan_payments.sql` indexes `(family_id, loan_id, paid_at, id)` for tenant-qualified keyset pagination), keeping the base table schema at 18 tables plus two async reconciliation-sweep indexes added in `B9` (`20261209000001`–`20261209000002`, total **44** migrations / **26** async indexes). `NOT NULL` works because the table is created fresh on a reset/empty cluster ([`aws-deployment-and-teardown.md` §4.4](../deployment/aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-23-environment-to-sprint-4)).
 
 #### `debt_repayment_plans`
 ```sql
@@ -391,7 +393,7 @@ CREATE TABLE exchange_rates (
 
 ---
 
-## 2. Asynchronous Indexes (24 Indexes)
+## 2. Asynchronous Indexes (26 Indexes)
 
 Indexes are created asynchronously via `CREATE INDEX ASYNC` to respect Aurora DSQL rules (explicit `ASC`/`DESC` sort modifiers are omitted because Aurora DSQL index definitions do not support them; the planner uses backward index scans for `ORDER BY ... DESC`):
 
@@ -422,6 +424,8 @@ CREATE INDEX ASYNC idx_tx_account_dst_deleted ON ledger_transactions (family_id,
 CREATE INDEX ASYNC idx_loan_kinds_family ON debt_loan_kinds (family_id);
 CREATE INDEX ASYNC idx_loans_family ON debt_loans (family_id, status);
 CREATE INDEX ASYNC idx_loan_payments ON debt_loan_payments (family_id, loan_id, paid_at, id); -- Sprint 4 B0 tenant-qualified keyset index
+CREATE INDEX ASYNC idx_loan_payments_pending_ledger ON debt_loan_payments (linked_transaction_id, created_at, id); -- Sprint 4 debt_events pending ledgerization sweep
+CREATE INDEX ASYNC idx_loan_payments_pending_reversal ON debt_loan_payments (reversal_transaction_id, reversed_at, id); -- Sprint 4 debt_events pending reversal sweep
 
 -- 6. Recurring Payments
 CREATE INDEX ASYNC idx_recurring_family ON recurring_payments (family_id, is_active);

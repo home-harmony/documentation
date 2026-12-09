@@ -109,7 +109,7 @@ flowchart TD
 | **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerEventBus` (`familyledger-events-{env}`) | `AWS::Events::EventBus` | Custom domain event bus replacing Kinesis Data Streams ([`ADR-0017`](../decisions/0017-cdc-and-event-publishing-strategies.md)) | **$0.00** |
 | **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerServiceRole` (`familyledger-service-role-{env}`) | `AWS::IAM::Role` | Least-privilege microservice Lambda role (`dsql:DbConnect` + `events:PutEvents`) | **$0.00** |
 | **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerMigrationRunnerRole` (`familyledger-migration-runner-role-{env}`) | `AWS::IAM::Role` | Schema migration role (`dsql:DbConnect` + `dsql:DbConnectAdmin`) | **$0.00** |
-| **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerMigrateRunnerFunction` (`familyledger-migrate-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda (`provided.al2023`) executing `42` embedded DSQL migrations, `CALL sys.wait_for_job`, `16` system categories seed, and `11` system loan kinds seed | **$0.00** |
+| **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerMigrateRunnerFunction` (`familyledger-migrate-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda (`provided.al2023`) executing `44` embedded DSQL migrations, `CALL sys.wait_for_job`, `16` system categories seed, and `11` system loan kinds seed | **$0.00** |
 | **SAM `services`** (`services-template.yaml`) | `FamilyLedgerApi` (stage `{env}`) | `AWS::Serverless::HttpApi` | HTTP API front-door with `CognitoJwtAuthorizer` + `X-Family-Id` CORS (`37` routes across `4` services) | **$0.00** |
 | **SAM `services`** (`services-template.yaml`) | `FamilyLedgerFamilyServiceFunction` (`familyledger-family-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `9` Identity/Family endpoints (`Role::Guest`, `member_id`/`permissions`) as `DSQL_USER=familyledger_app` | **$0.00** |
 | **SAM `services`** (`services-template.yaml`) | `FamilyLedgerAccountsServiceFunction` (`familyledger-accounts-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `6` Payment Accounts & Monthly Snapshots endpoints (`ADR-0006`) as `DSQL_USER=familyledger_app` | **$0.00** |
@@ -208,7 +208,7 @@ Attach both of the following permissions to your deployer IAM identity (`program
        ]
    }
    ```
-   Since Sprint 3, `familyledger-services-{env}` also creates SAM-generated IAM roles for the two `snapshot_worker` schedules (named `familyledger-services-{env}-…`, covered by `familyledger-*`) and passes them to EventBridge Scheduler. It also attaches an inline policy (`familyledger-snapshot-worker-sqs-{env}`) to `familyledger-service-role-{env}`. Hence `scheduler.amazonaws.com` in the `PassRole` condition and `CAPABILITY_IAM` in `samconfig-services.toml`. The deployer additionally needs `sqs:*`, `scheduler:*`, `events:PutRule`/`PutTargets`/`DeleteRule`/`RemoveTargets`/`DescribeRule` and `cloudwatch:PutMetricAlarm`/`DeleteAlarms` on `familyledger-*` resources (already included in `AdministratorAccess` / `PowerUserAccess`).
+   Since Sprint 3/4, `familyledger-services-{env}` also creates SAM-generated IAM roles for the `snapshot_worker` and `debt_events` schedules (`familyledger-debt-sweep-{env}` and snapshot schedules, named `familyledger-services-{env}-…` and covered by `familyledger-*`) and passes them to EventBridge Scheduler. It also attaches inline policies (`familyledger-snapshot-worker-sqs-{env}`, `familyledger-ledger-events-sqs-{env}`, `familyledger-debt-events-sqs-{env}`) to `familyledger-service-role-{env}`. Hence `scheduler.amazonaws.com` in the `PassRole` condition and `CAPABILITY_IAM` in `samconfig-services.toml`. The deployer additionally needs `sqs:*`, `scheduler:*`, `events:PutRule`/`PutTargets`/`DeleteRule`/`RemoveTargets`/`DescribeRule` and `cloudwatch:PutMetricAlarm`/`DeleteAlarms` on `familyledger-*` resources (already included in `AdministratorAccess` / `PowerUserAccess`).
 2. **Aurora DSQL Admin Token Generation** (for bootstrapping the `familyledger_app` database role in fresh environments):
    - Action `dsql:DbConnectAdmin` (plus `dsql:CreateCluster`, `dsql:GetCluster`, `dsql:ListClusters`, `dsql:UpdateCluster`, `dsql:DeleteCluster`) on `arn:aws:dsql:<REGION>:<YOUR_ACCOUNT_ID>:cluster/*`.
 
@@ -237,7 +237,7 @@ When pulling changes onto a workstation or CI runner that has **Docker**, **AWS 
    ```
 2. **Step B — Docker (or Rancher Desktop) PostgreSQL 16 Layer 2a Full Integration Suite (every `#[ignore]` test)**:
    ```bash
-   # Requires Docker Desktop / daemon running (migrations_pg 42 migrations / 24 indexes / 16 categories / 11 loan kinds,
+   # Requires Docker Desktop / daemon running (migrations_pg 44 migrations / 26 indexes / 16 categories / 11 loan kinds,
    # infrastructure *_pg repos, plus ledger_events_pg and debt_events_pg end-to-end choreography tests)
    cargo test -p infrastructure -- --ignored --test-threads=1
    cargo test -p ledger_service --test ledger_events_pg -- --ignored --test-threads=1
@@ -451,7 +451,7 @@ aws lambda invoke `
 
 Get-Content target/migrate-response.json
 # Expected on fresh cluster (Sprint 4 baseline):
-# {"message":"Schema migrations completed successfully","total_migrations":42,"applied_now":42,"already_applied":0,"active_async_jobs":0}
+# {"message":"Schema migrations completed successfully","total_migrations":44,"applied_now":44,"already_applied":0,"active_async_jobs":0}
 # CloudWatch structured logs also report seeded_categories: 16 and seeded_loan_kinds: 11.
 
 Remove-Item target/migrate-response.json -Force
@@ -577,7 +577,7 @@ unset PGPASSWORD   # Bash / Zsh
 
 ### Step 6: Build Service Lambdas (ARM64) & Deploy the Services Stack (`familyledger-services-{env}`)
 
-Compiles every microservice crate configured in `services-template.yaml` and deploys `FamilyLedgerApi` + service functions importing `core` and `data` stack exports. The same stack also creates the `snapshot_worker` Lambda with its SQS queue, DLQ, EventBridge rule, two Scheduler schedules and DLQ alarm (see [§4.7](#47-snapshot-worker-operations-snapshot_worker)). Run [Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-role-familyledger_app) first: the worker writes `account_balance_snapshots` as `familyledger_app` and needs the `UPDATE` grant.
+Compiles every microservice crate configured in `services-template.yaml` and deploys `FamilyLedgerApi` + service functions importing `core` and `data` stack exports. The same stack also creates `snapshot_worker`, `ledger_events`, and `debt_events` with their SQS queues, DLQs, EventBridge rules, Scheduler schedules (`snapshot-sweep`, `snapshot-month-close`, `debt-sweep`), and alarms (see [§4.7](#47-snapshot-worker-operations-snapshot_worker) and [§4.8](#48-debt-choreography-dlqs--reconciliation-sweep-operations-ledger_events--debt_events)). Run [Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-role-familyledger_app) first: workers write `account_balance_snapshots`, `ledger_transactions`, and `debt_loan_payments` as `familyledger_app` and need the table grants.
 
 ```powershell
 Set-Location $BACKEND_DIR
@@ -882,26 +882,26 @@ As remaining bounded contexts and clients ship across Sprints 4–7 (`accounts_s
 
 ### 4.4 Upgrading an Existing Sprint 2/3 Environment to Sprint 4
 
-Environments bootstrapped before Sprint 4 need the consolidated **42** baseline migrations (adding `debt_loans.payment_due_day`, the 6 `debt_loan_payments` choreography/reversal columns + FKs in `000010`, `(family_id, loan_id, paid_at, id)` index in `000027`, PK UUID v4/v7 `CHECK` constraints, and `11` seeded system loan kinds) plus `debt_planner_service`, `ledger_events`, and `debt_events` (`core` and `data` stack templates are unchanged unless rebuilding `migrate_runner`).
+Environments bootstrapped before Sprint 4 need the **44** migrations (adding `debt_loans.payment_due_day` and `debt_loans_same_currency` CHECK in `000009`, the 6 `debt_loan_payments` choreography/reversal columns + FKs in `000010`, `(family_id, loan_id, paid_at, id)` index in `000027`, the 2 async reconciliation-sweep indexes `20261209000001`–`20261209000002`, PK UUID v4/v7 `CHECK` constraints, and `11` seeded system loan kinds) plus `debt_planner_service`, `ledger_events`, and `debt_events` (`core` and `data` stack templates are unchanged unless rebuilding `migrate_runner`).
 
 > [!IMPORTANT]
-> **Dev schema recreation required (one-time, dev only, `S4-P0-15` B).** Both Sprint 3 (`as_of TIMESTAMPTZ NOT NULL`) and Sprint 4 (consolidated 42 baseline migrations, `payment_due_day`, non-null `debt_loan_payments` columns, and PK UUID v4/v7 `CHECK`s) edited existing baseline `CREATE TABLE` migrations in place because Aurora DSQL cannot `ALTER COLUMN … SET NOT NULL` and no production data existed. Against an older cluster, `migrate_runner` fails checksum verification (`migration ... was previously applied but has been modified`). Recreate the schema cleanly:
+> **Dev schema recreation required (one-time, dev only, `S4-P0-15` B).** Both Sprint 3 (`as_of TIMESTAMPTZ NOT NULL`) and Sprint 4 (consolidated baseline `CREATE TABLE` tables, `payment_due_day`, `debt_loans_same_currency`, non-null `debt_loan_payments` columns, and PK UUID v4/v7 `CHECK`s across 44 migrations / 26 async indexes) edited existing baseline `CREATE TABLE` migrations in place because Aurora DSQL cannot `ALTER COLUMN … SET NOT NULL` and no production data existed. Against an older cluster, `migrate_runner` fails checksum verification (`migration ... was previously applied but has been modified`). Recreate the schema cleanly:
 >
 > 1. **Recommended: new cluster.** Tear down the old one ([§5.3](#53-disable-deletion-protection--delete-aurora-dsql-cluster)) and create a new one ([Step 1](#step-1-provision-the-amazon-aurora-dsql-cluster)). Put the new identifier into `DsqlClusterIdentifier` in `samconfig-data.toml` and `samconfig-services.toml` (or pass it via `--parameter-overrides`), and into `DSQL_ID`/`DSQL_ENDPOINT` in your shell and `.env.{env}`.
 > 2. **Alternative: keep the cluster.** As `admin`, drop every application table plus `_sqlx_migrations` (`DROP TABLE IF EXISTS … ;` one statement per table, children before parents), then continue below. Re-run Step 5 afterwards, because the table grants disappear with the tables.
 >
-> Then run steps 1–7 below, checking `"total_migrations":42,"applied_now":42,"already_applied":0,"active_async_jobs":0` on `migrate_runner` (step 2) and including `debt_planner_service` when deploying `services` (step 4).
+> Then run steps 1–7 below, checking `"total_migrations":44,"applied_now":44,"already_applied":0,"active_async_jobs":0` on `migrate_runner` (step 2) and including `debt_planner_service` when deploying `services` (step 4).
 
 Then run, in this order:
 
 1. **Deploy `data`** with the new `migrate_runner`, and the new `DsqlClusterIdentifier` if you created a cluster: [Step 3](#step-3-build-migrate_runner-arm64--deploy-the-data-stack-familyledger-data-env). The service role's `dsql:DbConnect` resource follows that parameter.
-2. **Invoke the migration Lambda**: [Step 4](#step-4-invoke-migrate_runner--verify-schema-on-aurora-dsql). On the empty schema expect `"total_migrations":42,"applied_now":42,"already_applied":0,"active_async_jobs":0`.
+2. **Invoke the migration Lambda**: [Step 4](#step-4-invoke-migrate_runner--verify-schema-on-aurora-dsql). On the empty schema expect `"total_migrations":44,"applied_now":44,"already_applied":0,"active_async_jobs":0`.
 3. **Bootstrap `familyledger_app`** ([Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-role-familyledger_app)): IAM mapping, default privileges and table grants. Make sure the grants include the privilege Sprint 2 runbooks did not have. `account_balance_snapshots` is written with `INSERT … ON CONFLICT DO UPDATE … RETURNING` by both `accounts_service` and `snapshot_worker`, which requires `UPDATE`:
    ```sql
    GRANT UPDATE ON TABLE account_balance_snapshots TO familyledger_app;
    ```
    Without it, both Lambdas fail with `42501 permission denied for table account_balance_snapshots`.
-4. **Deploy `services`**: [Step 6](#step-6-build-service-lambdas-arm64--deploy-the-services-stack-familyledger-services-env). This builds `snapshot_worker` too. The first deploy creates the SQS queue, DLQ, EventBridge rule, the two schedules and the IAM policy on `familyledger-service-role-{env}`.
+4. **Deploy `services`**: [Step 6](#step-6-build-service-lambdas-arm64--deploy-the-services-stack-familyledger-services-env). This deploys `family_service`, `accounts_service`, `ledger_service`, `debt_planner_service`, `snapshot_worker`, `ledger_events`, and `debt_events` along with their SQS queues, DLQs, EventBridge rules, Scheduler jobs, and inline IAM policies on `familyledger-service-role-{env}`.
 5. **Sync outputs**: [Step 7](#step-7-synchronize-all-3-stack-outputs-to-backendenvenv--smoke-check). On a new cluster, `DSQL_*` changes, and `API_GATEWAY_URL` changes too if you recreated `services`.
 6. **Deploy the SPA** from the matching `frontend-web/` revision: [Step 8](#step-8-build--deploy-frontend-angular-spa-frontend-web-to-s3--cloudfront). Old SPA builds that still send the role `"other"` get `400 INVALID_JSON`.
 7. **Verify** with [`smoke-tests.md`](./smoke-tests.md), including the snapshot worker checks (§4.7 below).
@@ -984,7 +984,7 @@ After recreation, re-run Step 7 (`backend/.env.{env}` sync — `COGNITO_USER_POO
 | `401 Unauthorized` before the Lambda runs | Sent a Cognito `AccessToken`, or `API_URL` is stale | Send the `IdToken` (`email_verified = true`); refresh `API_URL` from the `services` stack outputs |
 | `404` instead of `405` on `PUT /transactions/{id}` | Older `services-template.yaml` without the explicit route | Redeploy `services` from the current template |
 | `migrate_runner` reports `active_async_jobs > 0` or times out | An async index/constraint job is still running | Re-invoke `familyledger-migrate-{env}` (idempotent), or inspect `SELECT * FROM sys.jobs;` |
-| `500 INTERNAL_ERROR` from `accounts_service` / `ledger_service` | Missing `familyledger_app` IAM mapping or table grants | Check `SELECT * FROM sys.iam_pg_role_mappings;` and re-run the grants from [Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-role-familyledger_app) |
+| `500 INTERNAL_ERROR` from `accounts_service` / `ledger_service` / `debt_planner_service` | Missing `familyledger_app` IAM mapping or table grants | Check `SELECT * FROM sys.iam_pg_role_mappings;` and re-run the grants from [Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-role-familyledger_app) |
 | `migrate_runner` fails with `migration 20260616000005 was previously applied but has been modified` | Cluster schema predates the in-place `as_of` DDL change | Recreate the schema once (see the note in [§4.4](#44-upgrading-an-existing-sprint-23-environment-to-sprint-4)) |
 | `column "as_of" does not exist` from `accounts_service` / `snapshot_worker` | Same cause, on a cluster whose `_sqlx_migrations` was edited by hand | Recreate the schema (§4.4); never patch `_sqlx_migrations` checksums |
 | `services` deploy fails creating the SQS event source mapping: *execution role does not have permissions to call ReceiveMessage* | IAM propagation lag for `familyledger-snapshot-worker-sqs-{env}` (the function `DependsOn` it, but IAM is eventually consistent) | Re-run `sam deploy` for `services`; the second attempt succeeds |
@@ -993,9 +993,9 @@ After recreation, re-run Step 7 (`backend/.env.{env}` sync — `COGNITO_USER_POO
 | `SnapshotEventsDlqAlarm` in `ALARM` | Worker failed one message 5 times (DSQL outage, bad payload) | Read worker logs; balances stay exact anyway and the nightly sweep repairs snapshots. Redrive or purge the DLQ (§4.7) |
 | `LedgerEventsDlqAlarm` / `DebtEventsDlqAlarm` in `ALARM` | Choreography consumer (`ledger_events` or `debt_events`) failed 5 times | Inspect logs for the failing function, verify DB grants (`debt_loan_payments`, `ledger_transactions`), fix root cause, then redrive DLQ or trigger `{"job":"reconciliation_sweep"}` (§4.8) |
 | `DebtStalePendingPaymentsAlarm` in `ALARM` | One or more loan payments or reversals stayed unlinked (`pending`) for `> 1h` | Run manual sweep `{"job":"reconciliation_sweep"}` and inspect `LedgerEventsQueue` / `DebtEventsQueue` DLQs (§4.8) |
-| Loan payment returns `500` or fails FK on `debt_loan_payments` | Cluster still running pre-Sprint 4 schema (`payment_due_day` or new columns missing) | Re-create dev schema cleanly (§4.4) and run `migrate_runner` (`42` migrations) + `familyledger_app` grants |
+| Loan payment returns `500` or fails FK on `debt_loan_payments` | Cluster still running pre-Sprint 4 schema (`payment_due_day` or new columns missing) | Re-create dev schema cleanly (§4.4) and run `migrate_runner` (`44` migrations) + `familyledger_app` grants |
 
-`familyledger-services-{env}` is stateless: deleting or rolling it back removes only API Gateway, the Lambdas, the snapshot queues/rule/schedules and the worker's inline IAM policy, never Cognito, S3, CloudFront, the EventBridge bus or database data. Messages still in the snapshot queues are lost on delete. That is harmless: the next nightly sweep (or the first manual sweep) rebuilds every stale snapshot.
+`familyledger-services-{env}` is stateless: deleting or rolling it back removes only API Gateway, the Lambdas, the worker queues/DLQs/EventBridge rules/schedules, and inline SQS IAM policies, never Cognito, S3, CloudFront, the EventBridge bus, or database data. Messages still in the SQS queues are lost on delete; nightly snapshot sweeps and the 15-minute `debt_events` reconciliation sweep rebuild/republish any missed events automatically.
 
 ### 4.7 Snapshot Worker Operations (`snapshot_worker`)
 
@@ -1003,7 +1003,7 @@ After recreation, re-run Step 7 (`backend/.env.{env}` sync — `COGNITO_USER_POO
 
 | Trigger | Input | What it does |
 | :--- | :--- | :--- |
-| SQS (`familyledger-snapshot-events-{env}`) | `TransactionRecorded` / `TransactionReversed` / `TransactionDeleted` from `ledger_service` | Collapses the batch to the earliest affected business month per account and rebuilds that month forward, clamped to existing snapshots. Failed accounts are returned as `batchItemFailures`, so only their messages retry. |
+| SQS (`familyledger-snapshot-events-{env}`) | `TransactionRecorded` / `TransactionReversed` / `TransactionDeleted` from `familyledger.ledger` and `LoanPaymentReversalLedgerized` from `familyledger.ledger_events` | Collapses the batch to the earliest affected business month per account and rebuilds that month forward, clamped to existing snapshots. Failed accounts are returned as `batchItemFailures`, so only their messages retry. |
 | Schedule `familyledger-snapshot-sweep-{env}` (daily 02:30 UTC) | `{"job":"nightly_sweep"}` | Finds accounts with rows created or deleted after their latest snapshot's `as_of` and rebuilds them. Emits the EMF metric `StaleSnapshotAccountsRepaired` (namespace `FamilyLedger/Snapshots`). |
 | Schedule `familyledger-snapshot-month-close-{env}` (1st of month 00:10 UTC) | `{"job":"month_end_close"}` | Closes the previous UTC month for every active account. |
 
