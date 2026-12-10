@@ -142,13 +142,13 @@ Double-entry compatible financial movement recording and category management. Ma
 
 ### Responsibility
 Active loan registry, loan payments, and repayment plan generation (Avalanche vs. Snowball, with a minimum-only baseline).
-*Note: Sprint 4 covers **unlinked** loans only. Linking a `CreditCard` account to a loan (`linked_account_id`) arrives in Sprint 5; the linked loan's balance is then derived at read time from the card's ledger balance, not synced by events (ADR-0014, `S4-P0-2`).*
+*Note: Sprint 4 covered **unlinked** loans only. Sprint 5 B1 links a `CreditCard` account to a loan (`linked_account_id`); the linked loan's balance is derived at read time from the card's ledger balance, not synced by events (ADR-0014 revision 2026-12-10, `S4-P0-2`, `LN-22..27`, `LN-57`).*
 
 ### Code layout *(Sprint 4, implemented — B0 scaffolded it; ADR-0023)*
 - `domain/src/debt/`: `loan_kind.rs` (`LoanKind`), `loan.rs` (`Loan`), `loan_payment.rs` (its `LoanPayment` child, `PaymentPurpose`), `ports.rs`, `value_objects/` (`LoanName`, `LenderName`, `LoanKindName`, `AnnualInterestRate`, `LoanStatus`), `repayment/` (payoff engine: `RepaymentPlanCalculator`, `Strategy`, `MonthlyProjection`, `LoanPayoffSummary`, `PlanSummary`, `PlanResult`).
 - Imports: `debt` → `shared_kernel`, `accounts`, `ledger`; `debt::repayment` → `shared_kernel` and the crate-root `errors` module (`DomainError`) only; `ledger` never imports `debt` (enforced by `domain/tests/module_boundaries.rs`).
 - Reused ports (not copied): `ledger::{AccountAccessReader, ExchangeRateReader, FamilyCurrencyReader}`, `accounts::AccountKind`, and `ledger::authorize_account_recording(actor: FamilyActor, account: &AccountAccess)` (`LD-12`/`LD-21`) for the payer-account check.
-- Debt-owned ports in `debt::ports`: `LoanKindRepository`, `LoanRepository`, `LinkedObligationsReader` (returns `0` until Sprint 5). Sprint 5 adds `RepaymentPlanRepository`, `LinkedAccountBalanceReader`.
+- Debt-owned ports in `debt::ports`: `LoanKindRepository`, `LoanRepository`, `LinkedObligationsReader` (returns `0` until Sprint 5). Sprint 5 adds `LinkedAccountBalanceReader` (B1: card balances for many cards in one read-only transaction) and `RepaymentPlanRepository` (B2).
 - Debt errors and events stay in the crate-root `DomainError` / `DomainEvent` (`S4-P0-17`).
 - Service: `lambdas/debt_planner_service` (Axum HTTP API) with a second bin `debt_events` (consumes `LoanPaymentLedgerized` / `LoanPaymentReversalLedgerized`, runs the 15-minute reconciliation sweep). `ledger_service` gets a `ledger_events` bin that turns `LoanPaymentRecorded` / `LoanPaymentReversed` into ledger rows.
 
@@ -164,7 +164,7 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
   - `next_payment_date: NaiveDate`, `opened_date: NaiveDate` (immutable), `expected_payoff_date: Option<NaiveDate>`
   - `payment_due_day: u8` (`1..=31`) — the bank's contract day; optional input on create/update (derived from `next_payment_date.day()` when omitted), validated as `next_payment_date.day() == min(payment_due_day, last_day_of(month))` (`422 INVALID_PAYMENT_DUE_DAY`), always returned (`IMP-3`, `LN-49`)
   - `status: LoanStatus` (`Active`, `PaidOff`, `Paused`) — `Active ↔ Paused` by edit; `PaidOff` only by a payment, left only by a reversal; a `PaidOff` loan stays editable while its status stays `PaidOff` (`IMP-6`)
-  - `linked_account_id: Option<AccountId>` -- always `None` in Sprint 4 (rejected on the API); Sprint 5 links a `CreditCard` account and derives the balance from it (ADR-0014).
+  - `linked_account_id: Option<AccountId>` -- the `CreditCard` account the loan is linked to (Sprint 5 B1; only loans of the system `credit_card` kind; one non-deleted loan per card). While set, `balance_source` is `linked_account`, `current_balance` is derived as `max(0, −card balance)` on reads and plans, the kind is locked, and unlink freezes the derived value (ADR-0014, `LN-22..27`, `LN-57`).
   - *`principal`, `current_balance`, `monthly_payment` share the loan currency (immutable).*
 - **`LoanPayment` (Child Entity of Loan)**:
   - `id: LoanPaymentId` (UUID v7)
@@ -174,6 +174,7 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
   - `amount: PositiveMoney`
   - `principal_portion: NonNegativeMoney`, `interest_portion: NonNegativeMoney`, `remaining_balance: NonNegativeMoney` (all `Money<NonNegative>`, `>= 0`)
   - `source_account_id: AccountId` -- payer account, same currency as the loan *(Sprint 4)*
+  - `destination_account_id: Option<AccountId>` -- the linked card a payment on a linked loan goes into; its ledger row moves the money from the payer into the card (`LN-26`, `LD-33` (c)) *(Sprint 5 B1)*
   - `recorded_by: MemberId` *(Sprint 4)*
   - `purpose: PaymentPurpose` (`installment` | `extra`) -- an `installment` covers exactly one scheduled due date (`next_payment_date` advances one period on `payment_due_day`); an `extra` never moves the schedule; `paid_date` plays no role (`IMP-4`, `LN-18`) *(Sprint 4)*
   - `prev_next_payment_date: NaiveDate`, `prev_payment_due_day: u8` -- restored by a reversal *(Sprint 4)*
