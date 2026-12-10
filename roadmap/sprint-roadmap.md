@@ -1,6 +1,6 @@
-# Sprint Roadmap (S1 – S7) — FamilyLedger
+# Sprint Roadmap (S1 – S8) — FamilyLedger
 
-Total Estimated Development Timeline: **~16 Weeks** (Part-time / Agentic acceleration).
+Total Estimated Development Timeline: **~21 Weeks** (Part-time / Agentic acceleration). *(Was ~16 weeks: Sprint 4 grew by one week (`S4-P0-1`), and Sprint 5 was cut and extended by one week (`S5-P0-1` = B, 2026-12-10), which moved its remaining contexts into a 4-week Sprint 6 and added Sprint 8.)*
 
 ---
 
@@ -11,9 +11,10 @@ Sprint 1 (Weeks 1–2)  ──► AWS Infra, Aurora DSQL (34 Migrations), EventB
 Sprint 2 (Weeks 3–4)  ──► Identity & Family Context, Multi-Family Auth (X-Family-Id), Granular Permissions
 Sprint 3 (Weeks 5–7)  ──► Payment Accounts & Snapshots, Ledger Core (Immutable/Amendments), FX Transfers
 Sprint 4 (Weeks 8–11) ──► Debt Planner: Extensible Kinds, LoanPayment Child Entity, EventBridge Sync, Avalanche/Snowball
-Sprint 5 (Weeks 12–13)──► Budget Approval Flow, Loan-Bound Insurance, Savings Goals, Daily FX Fetcher (BNM)
-Sprint 6 (Weeks 14–15)──► Scheduled Automation, Notifications (Push/FCM), Offline Caching, OCC Hardening
-Sprint 7 (Week 16)    ──► E2E Test Suite, Multi-Tenant Security Audit, Load Testing, Family Beta Launch
+Sprint 5 (Weeks 12–14)──► Debt Planner completion (Card Linking, Stored Plans, Chart, Cross-Currency Payments), ADR-0025 Rollout, Daily FX Fetcher (BNM/ECB)
+Sprint 6 (Weeks 15–18)──► Recurring Payments & Loan-Bound Insurance, Budget Approval Flow, Savings Goals
+Sprint 7 (Weeks 19–20)──► Scheduled Automation, Notifications (Push/FCM), Offline Caching, OCC Hardening
+Sprint 8 (Week 21)    ──► E2E Test Suite, Multi-Tenant Security Audit, Load Testing, Family Beta Launch
 ```
 
 ---
@@ -48,19 +49,23 @@ Sprint 7 (Week 16)    ──► E2E Test Suite, Multi-Tenant Security Audit, Loa
 * *Moved to Sprint 5 by the Sprint 4 cut line:* credit-card debt linking, stored plans with staleness, planner chart. Payment reversal (planned as Sprint 4 stretch) shipped in Sprint 4 (B6, with its UI).
 * **Debt Planner web UI**: loans portfolio, loan detail with record and reverse payment, and repayment planner tables (Avalanche vs Snowball vs baseline).
 
-### Sprint 5 (2 Weeks)
-* **Debt Planner carry-over (from Sprint 4)**: Credit card debt linking (`linked_account_id`) with the loan balance **derived** from the card's ledger balance (ADR-0014, revision pending), stored repayment plans with staleness, planner chart.
-* **Recurring Payments Context**: Utilities, subscriptions, rent registry, and loan-bound insurance (`linked_loan_id`, ADR-0010).
-* **Monthly Budget & Governance**: `MonthlyBudget` lifecycle (`Draft` $\rightarrow$ `Active`) with Owner review, limit adjustments, and formal approval endpoint (`POST /budget/{y}/{m}/approve`, ADR-0013).
-* **Future Planning Context**: Savings goals timelines and `GoalContribution` child entity tracking.
-* **Currency & Exchange Rates Context**: `exchange_rate_fetcher` Lambda with pluggable `ExchangeRateProvider` trait fetching daily official rates from National Bank of Moldova (BNM) or ECB Frankfurter (ADR-0015, ADR-0016).
+### Sprint 5 (3 Weeks — extended from 2, `S5-P0-1` = B) — 🔄 Phase 0 done, Gate 1 met 2026-12-10 ([`sprint_5_plan.md`](./sprint-5/sprint_5_plan.md))
+* **Debt Planner completion (carry-over from Sprint 4)**: Credit card debt linking (`linked_account_id`) with the loan balance **derived** from the card's ledger balance (ADR-0014, revision pending), stored repayment plans with staleness, planner chart, cross-currency loan payments (`S4-P0-4`).
+* **ADR-0025 rollout**: `_date` renames (`paid_date`, `opened_date`), `deny_unknown_fields` on all request DTOs, Zod response-validation pilot on the Debt Planner.
+* **Currency & Exchange Rates Context**: `exchange_rate_fetcher` Lambda with pluggable `ExchangeRateProvider` trait fetching daily official rates from National Bank of Moldova (BNM) or ECB Frankfurter (ADR-0015, ADR-0016), including its daily EventBridge Scheduler rule.
+* *Stretch:* manual loan balance adjustments, plan history.
 
-### Sprint 6 (2 Weeks)
-* **Scheduled Automation**: EventBridge Scheduler rules for 1st-of-month budget draft creation and daily exchange rate fetching (month-end account balance snapshots shipped in Sprint 3 with `snapshot_worker`).
+### Sprint 6 (4 Weeks)
+* **Recurring Payments Context**: Utilities, subscriptions, rent registry, and loan-bound insurance (`linked_loan_id`, ADR-0010); `LinkedObligationsReader` feeds insurance into `DebtServiceCost`.
+* **Monthly Budget & Governance**: `MonthlyBudget` lifecycle (`Draft` $\rightarrow$ `Active`) with Owner review, limit adjustments, and formal approval endpoint (`POST /budget/{y}/{m}/approve`, ADR-0013); True Disposable Surplus as the planner's default `extra_budget`.
+* **Future Planning Context**: Savings goals timelines and `GoalContribution` child entity tracking.
+
+### Sprint 7 (2 Weeks)
+* **Scheduled Automation**: EventBridge Scheduler rule for 1st-of-month budget draft creation (daily exchange rate fetching ships in Sprint 5; month-end account balance snapshots shipped in Sprint 3 with `snapshot_worker`).
 * **Notification Service**: Web push notifications (Angular) and FCM push notifications (Flutter) for bill reminders, budget threshold warnings (>80%), and loan payoff insurance cancellation notices.
 * **Resilience & Caching**: Offline client caching and OCC conflict retry hardening with `aurora-dsql-sqlx-connector`.
 
-### Sprint 7 (1 Week)
+### Sprint 8 (1 Week)
 * **Comprehensive E2E Testing**: Automated test suite executing against real AWS test environment.
 * **Security & Multi-Tenant Isolation Audit**: Verify strict role enforcement (`Role::Child` access blocks, `Role::Other` permission checks, and cross-family tenant boundary isolation).
 * **Production Release Readiness**: Final performance validation, documentation verification, and family beta launch.

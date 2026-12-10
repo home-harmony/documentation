@@ -1,0 +1,191 @@
+# FamilyLedger — Sprint 5 Execution Plan (Debt Planner completion, ADR-0025 rollout, FX rates)
+
+- **Status**: ✅ **Phase 0 done — Gate 1 met 2026-12-10.** All `S5-P0-*` decided by the human (`S5-P0-1` = B, 3 weeks, Tiers 0–2; `S5-P0-2` … `-12` = A); ADR-0014 revision and ADR-0016 / ADR-0023 amendments accepted; Sprint 5 rules approved (status flips per slice with its tests). Next: W0 (Sprint 4 close-out on `dev`), then B0.
+- **Target Duration**: **3 weeks** (Weeks 12–14), decided in `S5-P0-1`; S6–S8 shifted in [`sprint-roadmap.md`](../sprint-roadmap.md).
+- **Branch**: `feature/sprint-5` (across `documentation/`, `backend/`, `frontend-web/`), cut from `main` on 2026-12-10 after the Sprint 4 merges.
+- **Roadmap scope** ([`sprint-roadmap.md`](../sprint-roadmap.md)): Debt Planner carry-over, Recurring Payments + loan-bound insurance, Monthly Budget & approval, Savings Goals, daily FX fetcher — **in 2 weeks**. That is ≈ 34 dev-days of work for ≈ 10 working days (§2), so the first decision is the cut (`S5-P0-1`).
+- **Governing ADRs**:
+  - [`ADR-0025`](../../decisions/0025-api-contract-and-typescript-dto-conventions.md) — REST API contract & TS DTO conventions (`Accepted` 2026-12-10; rollout steps 2–3 land here)
+  - [`ADR-0014`](../../decisions/0014-credit-card-explicit-loan-link.md) — Credit card ↔ loan link (**revision needed**: derived balance, `S4-P0-2`/`-10`/`-18`)
+  - [`ADR-0015`](../../decisions/0015-multi-currency-live-exchange-rates.md), [`ADR-0016`](../../decisions/0016-pluggable-exchange-rate-providers.md) — FX rates, BNM / ECB providers
+  - [`ADR-0023`](../../decisions/0023-domain-crate-bounded-context-modules.md) — module table (**amendment needed** for every new context)
+  - [`ADR-0010`](../../decisions/0010-insurance-linked-recurring-payment.md), [`ADR-0013`](../../decisions/0013-budget-owner-approval-flow.md) — only if their contexts stay in Sprint 5
+  - [`ADR-0007`](../../decisions/0007-loan-kind-dictionary.md), [`ADR-0008`](../../decisions/0008-loan-payment-child-entity.md), [`ADR-0009`](../../decisions/0009-event-driven-loan-payment-ledger.md), [`ADR-0017`](../../decisions/0017-cdc-and-event-publishing-strategies.md)
+
+---
+
+## 1. Where we are (after Sprint 4)
+
+| Area | State (2026-12-10) |
+| :--- | :--- |
+| **Sprint 4** | ✅ Implemented and merged to `main` in all three repos. Gate 2 and Gate 3 met. |
+| **Sprint 4 close-out** | 🔄 Still open on `dev`: redeploy `familyledger-core-dev` (CSP `connect-src` fix), SPA build + S3 upload + CloudFront invalidation, browser checks 7–8 in [`smoke-tests.md` §3](../../deployment/smoke-tests.md). `sam validate --lint` of the CSP change not run yet. |
+| **Backend** | 7 Lambdas (`family`, `accounts`, `ledger`, `debt_planner` services, `snapshot_worker`, `migrate_runner`, `cognito_pre_signup`) + 2 consumer bins (`ledger_events`, `debt_events`). 44 migrations / 26 async indexes. Domain modules: `shared_kernel`, `family`, `accounts`, `ledger`, `debt`. |
+| **Frontend** | Features `family`, `accounts`, `ledger`, `debt-planner`. No `zod` dependency yet; no `httpResource` uses `parse`. |
+| **Schema for Sprint 5** | All tables already exist from Sprint 1: `recurring_payments`, `recurring_payment_records`, `budget_monthly_budgets`, `budget_envelopes`, `planning_savings_goals`, `goal_contributions`, `exchange_rates`, `debt_repayment_plans` (unused so far). In-place edits remain allowed until the first production data (`IMP-0`). |
+
+### Sprint 4 hand-offs (from [`sprint_4_plan.md` §9](../sprint-4/sprint_4_plan.md))
+
+- **Must:** B5 credit-card linking with derived balance and linked payments (`S4-P0-2`, `-10`, `-18` already decided as A; rules `LN-22..27` reserved; migration `idx_loans_linked_account`).
+- Stored plans with `portfolio_hash` / `is_stale` (`S4-P0-13` A; migrations `portfolio_hash`, `plan_currency`, `idx_repayment_plans_family`), plan history, `?preview=true`, planner chart.
+- Manual balance adjustments (`LoanBalanceAdjusted`).
+- Cross-currency loan payments (`S4-P0-4`).
+- `LinkedObligationsReader` real implementation (insurance → `DebtServiceCost`, ADR-0010).
+- True Disposable Surplus as default `extra_budget` (needs budgets, ADR-0013).
+- Frontend: i18n plural forms, record-payment date window past UTC midnight, arrow-key `role="radio"` groups in `accounts`/`ledger`/`family` dialogs, optional per-loan monthly balances.
+
+---
+
+## 2. Capacity and scope
+
+Estimates are for one developer with agent support, in dev-days (d), at the Sprint 4 rate (Sprint 4: ≈ 25 d for one context end-to-end).
+
+| Tier | Work | Backend | Frontend | Σ |
+| :--- | :--- | ---: | ---: | ---: |
+| **0** | Phase 0 decisions + ADR revisions + Draft specs | — | — | 1.0 |
+| **0** | W0: Sprint 4 close-out on `dev` | — | — | 0.5 |
+| **1** | R: ADR-0025 rollout + prefactoring (§4) | 2.0 | 1.5 | 3.5 |
+| **1** | Credit-card linking + derived balance + linked payments (B1 / U1) | 2.5 | 0.75 | 3.25 |
+| **1** | FX fetcher: providers, `exchange_rate_fetcher` Lambda, daily schedule (B3) | 2.0 | — | 2.0 |
+| **2** | Stored plans + `is_stale` + planner chart (B2 / U2) | 1.0 | 1.0 | 2.0 |
+| **2** | Cross-currency loan payments (B4 / U3) | 1.5 | 0.5 | 2.0 |
+| **3** | Recurring Payments context + insurance link + `LinkedObligationsReader` | 4.0 | 2.5 | 6.5 |
+| **4** | Monthly Budget + Owner approval (ADR-0013) | 4.0 | 2.5 | 6.5 |
+| **4** | Savings Goals + contributions | 3.0 | 2.0 | 5.0 |
+| Stretch | Manual balance adjustments; plan history / `?preview=true`; per-loan month balances | 1.25 | 0.5 | 1.75 |
+
+- Tier 0 + 1 ≈ **10.25 d** · + Tier 2 ≈ **14.25 d** · + Tier 3 ≈ **20.75 d** · + Tier 4 ≈ **32.25 d** (+ stretch ≈ 34 d).
+
+**Decided (`S5-P0-1` ✅ B, 2026-12-10):** 3 weeks, Tiers 0–2. This finishes the Debt Planner (linking, stored plans, chart, cross-currency payments), lands ADR-0025 before any new context is built on the old names, and fills `exchange_rates` so multi-currency plans stop returning `422 EXCHANGE_RATE_UNAVAILABLE`. Recurring Payments, Budget and Savings Goals become the next sprint, built on the new conventions from their first line.
+
+---
+
+## 3. Workstream 0 — Sprint 4 close-out (≈ 0.5 d, workstation/AWS)
+
+| Step | Work | Status |
+| :--- | :--- | :--- |
+| W0.1 | `sam validate --lint` on `template.yaml` (CSP `!Sub`), redeploy `familyledger-core-dev` | ⬜ |
+| W0.2 | SPA build + S3 upload + CloudFront invalidation ([Deployment Hub](../../deployment/README.md) step 8) | ⬜ |
+| W0.3 | Browser checks 7 (Debt Planner) and 8 (CSP) in [`smoke-tests.md` §3](../../deployment/smoke-tests.md) | ⬜ |
+
+W0 runs before B0 re-creates the dev schema, so Sprint 4 is confirmed on `dev` against its own build.
+
+---
+
+## 4. Workstream R — refactoring before new features
+
+Found by checking the code on `main` (2026-12-10) against ADR-0025 and the Sprint 4 follow-ups.
+
+| # | Finding | Evidence | Proposed work |
+| :--- | :--- | :--- | :--- |
+| R1 | **D3 date names.** `paid_at` / `opened_at` are `NaiveDate` (`YYYY-MM-DD`) but use the timestamp suffix. | `debt_planner_service/src/dto.rs:83,114,153,189`; `domain::debt::{loan, loan_payment}`; `domain::ledger::RecordLoanPaymentTxParams.paid_at`; `events/mod.rs` + goldens; migrations `000009`, `000010`, `000027`. ≈ 280 hits / 33 files in `backend`, 30 / 13 in `frontend-web`, 98 / 15 in `documentation`. | Rename to `paid_date` / `opened_date`. Layers: `S5-P0-2`. |
+| R2 | **Same problem in tables not used yet.** | `recurring_payment_records.paid_at DATE` (`000013`, `000031` index), `goal_contributions.contributed_at DATE` (`000017`). | Rename in place now (`paid_date`, `contributed_date`), before any code reads them. |
+| R3 | **D6 units in names.** | `budget_envelopes.alert_threshold SMALLINT -- percentage` (`000015`). | Rename to `alert_threshold_percent` in place. |
+| R4 | **D6 boolean prefix on a Sprint 4 field.** | `negative_amortization: bool` in the plan response (shipped before ADR-0025; rollout step 4 lists only `included_in_budget` as a kept name). | `S5-P0-3`. |
+| R5 | **Rule 7 `deny_unknown_fields`** only on `debt_planner_service` request DTOs. | `grep deny_unknown_fields` → 1 crate. | Add to request DTOs of `family_service`, `accounts_service`, `ledger_service`, after checking that the SPA sends no extra fields; one `400` test per service. |
+| R6 | **D2 Zod pilot** not started. | `frontend-web/package.json` has no `zod`; no `parse:` in `httpResource` calls. | Pilot on `debt-planner` (`S5-P0-12`): schemas next to `models/debt-dto.ts`, `parse` on every debt `httpResource`, record bundle and parse-time numbers. |
+| R7 | **`exchange_rates` cannot hold official daily rates.** Unique key is `(base, quote, fetched_at)`; no rate date, no provider. BNM publishes one rate per official date (none on weekends/holidays). | `000018_create_exchange_rates.sql` | Schema change in place (`S5-P0-7`). |
+| R8 | **ADR-0023 has no rows** for `fx`, `recurring`, `budget`, `planning`. `module_boundaries.rs` would reject them. | ADR-0023 table (5 modules). | ADR-0023 amendment (`Proposed`) with rows for the contexts this sprint builds (`S5-P0-9`). |
+| R9 | **`DomainError` / `DomainEvent` growth.** 76 error variants, 20 event variants, 705-line `api/src/errors.rs`. `S4-P0-17` said "revisit after Sprint 4". | `domain/src/errors.rs`, `events/mod.rs` | `S5-P0-10`. |
+| R10 | **Frontend follow-ups.** One tab stop per option in `role="radio"` groups of 4 dialogs; no plural support in i18n. | `accounts/account-form-dialog`, `ledger/transaction-form-dialog`, `family/{invite-member,edit-member-role}-dialog` | Extract the U4 arrow-key behaviour from the debt dialogs into one shared directive and use it everywhere; add `Intl.PluralRules`-based plurals to the i18n layer. ≈ 0.5 d, part of U0. |
+| R11 | **Docs list deviations that R1/R5 remove.** | `api-design.md` §1 item 7 | Remove the deviation list after R1 + R5 land. |
+
+R1–R5, R7 and R8 are backend B0; R6 and R10 are frontend U0. Deploy note: R1 changes event payloads (`LoanPaymentRecorded` etc.). Detail-types are unversioned, so B0 re-creates the dev schema and drains the debt/ledger SQS queues and DLQs before deploying; there is no production data yet.
+
+---
+
+## 5. Phase 0 — Decisions (human gate, ≈ 1 d)
+
+| ID | Topic & gap | Options | Recommendation |
+| :--- | :--- | :--- | :--- |
+| **`S5-P0-1`** | **Capacity.** Roadmap scope ≈ 32 d (34 with stretch) vs 10 d (§2). | **A.** 2 weeks, Tiers 0–1 (≈ 10.25 d). **B.** 3 weeks, Tiers 0–2 (≈ 14.25 d). **C.** 4 weeks, Tiers 0–3 (≈ 20.75 d, ≈ 0.75 d over). In every option the rest moves to Sprint 6 and S6–S7 shift. | ✅ **Decided 2026-12-10: B.** Closes the Debt Planner and ADR-0025 first. Recurring + insurance, Budget and Goals form Sprint 6 (≈ 18 d → 4 weeks); scheduled automation and notifications move to Sprint 7; testing, audit and beta to Sprint 8. |
+| **`S5-P0-2`** | **How deep the D3 rename goes.** ADR-0025 names the wire; the same names exist in domain structs, events, DB columns, indexes and specs. | **A.** All layers: wire, domain, events + goldens, DB columns (in place), spec rules (human approves the revised rules). **B.** Wire only, `#[serde(rename)]` at the DTO; internal names stay. | ✅ **Decided 2026-12-10: A.** One name everywhere avoids a mapping that every future reader has to know. In-place edits are still allowed (`IMP-0`); events are internal and unversioned, and queues are drained in B0. |
+| **`S5-P0-3`** | **`negative_amortization`** predates rule 8. | **A.** Rename to `has_negative_amortization` together with R1 (same endpoint, one client, one deploy). **B.** Keep and list it next to `included_in_budget` in ADR-0025 rollout step 4. | ✅ **Decided 2026-12-10: A.** It shipped 10 days ago; the cost is a few lines. |
+| **`S5-P0-4`** | **ADR-0014 revision — open points not covered by `S4-P0-2/-10/-18`.** (1) Is `current_balance` an input for a linked loan? (2) Can a linked card loan be registered at `0` debt? (3) Do link and unlink use `PUT /loans/{id}` or sub-resources? | **A.** `balance_source = "linked_account"`: `current_balance` not accepted on create/update (`422 LINKED_LOAN_BALANCE_DERIVED`), zero allowed, `POST /loans/{id}/link {account_id}` and `POST /loans/{id}/unlink` (ADR-0025 D7). **B.** Link via `PUT` with `linked_account_id`; `current_balance` ignored when linked. | ✅ **Decided 2026-12-10: A.** Sub-resources keep the lock rules out of the general update path; rejecting the field avoids a silently ignored input. Written as an ADR-0014 revision (`Proposed`) and rules `LN-22..27`. |
+| **`S5-P0-5`** | **Stored plans.** What is stored and when. | **A.** `POST /loans/repayment-plan/generate` stores the result (one latest plan per strategy per family, `portfolio_hash` over non-derived inputs, `plan_currency`); `GET /loans/repayment-plan?strategy=` returns it with `is_stale`. History and `?preview=true` stay stretch. **B.** Keep compute-only; add `is_stale` in the UI only. | ✅ **Decided 2026-12-10: A.** Matches `S4-P0-13` A; the table already exists. |
+| **`S5-P0-6`** | **Planner chart library.** Debt chunks are 6–10 kB gzip against a ≤ 30 kB budget (`UI-3`); CSP forbids inline styles from libraries that inject `<style>`. | **A.** Hand-written SVG component (balance-over-time lines per strategy + baseline), no dependency. **B.** Chart.js (canvas, ≈ 65 kB gzip). **C.** ECharts / ngx-charts (larger). | ✅ **Decided 2026-12-10: A.** Two or three series of monthly points need no library, and it stays within the budget and CSP. |
+| **`S5-P0-7`** | **FX rates storage and lookup (ADR-0015/0016).** | **A.** In-place schema: add `rate_date DATE`, `provider VARCHAR(20)` (`bnm`, `ecb`), unique `(provider, base_currency, quote_currency, rate_date)`; fetcher runs daily (EventBridge Scheduler, moved from Sprint 6 since it is one rule) and is idempotent on that key; reads take the latest `rate_date <= wanted date`. BNM is primary for MDL pairs, ECB (Frankfurter) for EUR crosses; cross rates computed via MDL. **B.** Keep `fetched_at` as the key and take the latest row. | ✅ **Decided 2026-12-10: A.** Official rates are per date; B stores duplicates on every retry and cannot answer "rate on 3 March". |
+| **`S5-P0-8`** | **Cross-currency loan payments (`S4-P0-4`).** | **A.** Dual amount like transfers (ADR-0015): the payer enters `amount` (loan currency) and `source_amount` (payer currency); the fetched rate only pre-fills the second field; the `loan_payment` ledger row carries both. **B.** Server converts with the stored rate; the payer enters one amount. | ✅ **Decided 2026-12-10: A.** The bank's real rate differs from BNM's; the ledger must match the bank statement, as it does for transfers. |
+| **`S5-P0-9`** | **Module placement (ADR-0023 amendment).** | **A.** New `fx` module (`shared_kernel` only) owning `ExchangeRate`, `ExchangeRateProvider`; `ledger::ExchangeRateReader` stays where it is. Rows for `recurring` / `budget` / `planning` are added in the sprint that builds them. **B.** Add all four rows now. | ✅ **Decided 2026-12-10: A.** Rows are cheap, but a row without code invites guesses about edges that are not decided. |
+| **`S5-P0-10`** | **Split `DomainError` / `DomainEvent` per context** (ADR-0023 phases 6–7, deferred by `S4-P0-17`). | **A.** Keep root enums for Sprint 5; re-check when Recurring + Budget start. **B.** Split now (≈ +2 d), before new contexts add variants. | ✅ **Decided 2026-12-10: A** under `S5-P0-1` B (only `fx` and debt variants are added). If C is chosen, **B** becomes worth it. |
+| **`S5-P0-11`** | **Manual balance adjustments** (`LoanBalanceAdjusted`). Unlinked loans with capitalized interest drift from the bank's figure. | **A.** Stretch: `POST /loans/{id}/balance-adjustments {new_balance, reason}`, no ledger row. **B.** Must-have. | ✅ **Decided 2026-12-10: A.** Stretch, first in line if time remains. |
+| **`S5-P0-12`** | **Zod pilot details (ADR-0025 D2).** | **A.** `zod/mini`; a parse failure becomes the feature's error state with code `INVALID_RESPONSE` and a console error; success criterion: debt chunks stay ≤ 30 kB gzip and parse time per response < 1 ms on the planner. **B.** Full `zod` (simpler API, larger). | ✅ **Decided 2026-12-10: A**, falling back to B if `zod/mini` makes the schemas hard to read. Numbers recorded in the U0 notes either way. |
+
+### Phase 0 deliverables (Gate 1)
+
+- [x] `S5-P0-1` decided by the human 2026-12-10 (B).
+- [x] `S5-P0-2` … `S5-P0-12` decided by the human 2026-12-10 (all A, the recommended options).
+*Drafted 2026-12-10; **all accepted / approved by the human 2026-12-10**:*
+
+- [x] [ADR-0014 revision 2026-12-10](../../decisions/0014-credit-card-explicit-loan-link.md#revision-2026-12-10--derived-balance-and-linked-payments-sprint-5) accepted: derived balance, link rules, `POST /loans/{id}/link` / `unlink`, linked payments, unlink freeze, schema deltas.
+- [x] [ADR-0023 amendment 2026-12-10](../../decisions/0023-domain-crate-bounded-context-modules.md#amendment-2026-12-10--fx-module-for-exchange-rates) accepted: `fx` row. **Reading to confirm:** the HTTP `ExchangeRateProvider` trait stays in `infrastructure` as ADR-0016 requires; `fx` owns the entity, the lookup rule and the storage port (`S5-P0-9` said "owning … `ExchangeRateProvider`").
+- [x] [ADR-0016 amendment 2026-12-10](../../decisions/0016-pluggable-exchange-rate-providers.md#amendment-2026-12-10--rate-date-storage-key-and-lookup) accepted: `rate_date` + `provider` key, both providers run, lookup rule, daily schedule, `GET /exchange-rates`.
+- [x] `Draft` rules approved *(content approved 2026-12-10; each rule's `Status` flips to `Approved` in the slice commit that adds its tests, so `spec_traceability` stays green)*: [`LN-22..27`, `LN-52..57`](../../../backend/specs/domain/loan-repayment.md) (linking, stored plans, cross-currency payments), [`LD-33`](../../../backend/specs/domain/ledger-immutability.md) (ledger row for linked and cross-currency payments), [`FX-01..07`](../../../backend/specs/domain/exchange-rates.md) (new `FX` prefix registered in `specs/README.md`).
+- [x] Open Question in `loan-repayment.md` answered by the human 2026-12-10: `POST /loans` accepts `linked_account_id` (register and link in one step) — new `Draft` rule `LN-57`, ADR-0014 revision change 9, `LN-09` revision item 6.
+- [x] Proposed Revisions approved *(applied in place in B0, `LD-31` sentence in B4, together with the code)*: `loan-repayment.md` items 1–7 (renames, `LN-15`, `LN-44`, `LN-45`, `LN-09`, vocabulary) and `ledger-immutability.md` (`LD-28` rename, `LD-31` note).
+- [ ] Doc sync (`api-design.md`, `database-schema.md`, `ubiquitous-language.md`, `bounded-contexts.md`) — done in B0 with the renames and schema changes, as in Sprint 4.
+
+**Gate 1 met 2026-12-10** (decisions locked, ADR changes accepted, rules approved). Phase 1 starts after W0 (Gate 0: Sprint 4 confirmed on `dev`).
+
+---
+
+## 6. Phase 1 — Backend (under `S5-P0-1` B)
+
+| Slice | Work | Rules | Est. |
+| :--- | :--- | :--- | ---: |
+| **B0** | Prefactoring: R1–R5, R7, R8 (renames in all layers, in-place migrations, `deny_unknown_fields`, `fx` module skeleton + `module_boundaries.rs` row, new errors/events + goldens, migrations for linking and stored plans); dev schema re-created, queues drained. | revised `LN`/`LD` | 2.0 |
+| **B1** | Credit-card linking: link/unlink, `FOR UPDATE` race guard, kind lock, `LinkedAccountBalanceReader` (derived balance), linked-payment rules (ledger row into the card), unlink freeze. | `LN-22..27`, `LN-57`, `LD-33` (c) | 2.5 |
+| **B2** | Stored plans: `RepaymentPlanRepository`, `portfolio_hash`, `GET … ?strategy=` with `is_stale`. | `LN-52..54` | 1.0 |
+| **B3** | FX: `ExchangeRateProvider` (BNM CSV, ECB Frankfurter JSON), `fx` lookup rule, `GET /exchange-rates`, `exchange_rate_fetcher` Lambda, daily schedule, idempotent upsert, DLQ alarm; `ExchangeRateReader` reads by date. | `FX-01..07` | 2.0 |
+| **B4** | Cross-currency loan payments: `source_amount`, dual-amount `loan_payment` row, `LoanPaymentRecorded` field addition (golden updated). | `LN-55..56`, `LD-33` | 1.5 |
+| **B5** | Wiring & gates: SAM (`services-template.yaml` new Lambda + schedule), runbook, smoke tests, coverage, deploy to `dev`. | — | 1.0 |
+| *Stretch* | Manual balance adjustments; plan history / `?preview=true`. | — | 1.25 |
+
+**Gate 2:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (incl. `spec_traceability`, `module_boundaries`, `event_wire_format`), PG16 suite, `sam validate --lint` (3 templates), ARM64 builds, dev deploy + smoke tests, code review.
+
+---
+
+## 7. Phase 2 — Frontend
+
+| Slice | Work | Est. |
+| :--- | :--- | ---: |
+| **U0** | R1/R4 renames in `debt-planner`; Zod pilot (R6); shared radio-group directive + plurals (R10); record-payment date window recomputed on submit. | 1.5 |
+| **U1** | Link picker on the loan form (credit-card loans only), derived-balance display, linked-payment dialog variant. | 0.75 |
+| **U2** | Stored plan + "plan is out of date" banner; SVG balance chart (`S5-P0-6`). | 1.0 |
+| **U3** | Cross-currency record-payment dialog (second amount, pre-filled from the fetched rate). | 0.5 |
+| **U4** | Gates: a11y, EN/RU parity, error-code coverage, chunk budgets, review. | 0.5 |
+
+Every new screen or dialog gets an interactive mock first (as M1–M7 in Sprint 4). **Gate 3:** mocks approved, `pnpm lint`, `pnpm test`, `pnpm build` green, review done.
+
+---
+
+## 8. Risks
+
+| Risk | Mitigation |
+| :--- | :--- |
+| R1 rename touches ≈ 400 lines in 3 repos and the event wire format. | One coordinated change in B0/U0, goldens updated in the same commit, queues drained, dev schema re-created; no production data exists. |
+| BNM / Frankfurter outage or format change. | Provider behind a trait with recorded-fixture tests; lookup falls back to the latest earlier `rate_date`; DLQ + alarm; `422 EXCHANGE_RATE_UNAVAILABLE` still covers a pair that never had a rate. |
+| `zod/mini` exceeds the chunk budget. | Measured in U0 before conversion of more than one endpoint; ADR-0025 lets the rollout stop after the pilot. |
+| Derived balance read adds latency to `GET /loans`. | Reuses the single-transaction balance read (`R10` of Sprint 3); one batched read per portfolio, not one per loan. |
+| Scope pressure from the moved contexts (Recurring, Budget, Goals). | Fixed by `S5-P0-1` = B; the roadmap was updated with the decision (2026-12-10). |
+
+---
+
+## 9. Hand-offs to Sprint 6 (under `S5-P0-1` B)
+
+- Recurring Payments context + loan-bound insurance (`linked_loan_id`, ADR-0010) + `LinkedObligationsReader` → `DebtServiceCost`.
+- Monthly Budget + Owner approval (ADR-0013); True Disposable Surplus as default `extra_budget`.
+- Savings Goals + contributions.
+- Decide then: per-context `DomainError` / `DomainEvent` split (`S5-P0-10`), ledger kind for recurring records and goal contributions (`expense` / `transfer` vs new kinds), and whether the `ledger_events` consumer is generalised for them.
+
+---
+
+## 10. Execution tracker
+
+| Phase / Slice | Status | Notes |
+| :--- | :--- | :--- |
+| Branches | ✅ Done | `feature/sprint-5` cut from `main` in all three repos (2026-12-10). |
+| W0 — Sprint 4 close-out | ⬜ Pending | §3 |
+| Phase 0 — Decisions | ✅ Done — Gate 1 met (2026-12-10) | §5. `S5-P0-1` = B, `S5-P0-2` … `-12` = A; roadmap shifted the same day. ADR-0014 revision, ADR-0016 and ADR-0023 amendments **accepted** by the human; rules `LN-22..27`, `LN-52..57`, `LD-33`, `FX-01..07` and the Proposed Revisions **approved** (rules stay `Status: Draft` until their slice adds tests; revisions applied in B0/B4). Open Question answered (`LN-57`). `spec_traceability` green. |
+| B0–B5 | ⬜ Pending | §6 |
+| U0–U4 | ⬜ Pending | §7 |

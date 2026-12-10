@@ -102,7 +102,7 @@ Registry of all payment instruments across family members (Credit Cards, Debit C
   - `closing_balance: SignedMoney` -- signed decimal + `CurrencyCode` (folds in `opening_balance` on the first snapshot)
   - `computed_at: DateTime<Utc>`
 
-*Note: Current balance for display = latest snapshot `closing_balance` + delta from active (`deleted_at IS NULL`) ledger transactions since snapshot month-end (or `opening_balance` + full active ledger sum before the first snapshot). Snapshot computation runs monthly on EventBridge Scheduler trigger (wired in Sprint 6).*
+*Note: Current balance for display = latest snapshot `closing_balance` + delta from active (`deleted_at IS NULL`) ledger transactions since snapshot month-end (or `opening_balance` + full active ledger sum before the first snapshot). Snapshot computation runs monthly on EventBridge Scheduler trigger (wired in Sprint 3 with `snapshot_worker`).*
 
 ---
 
