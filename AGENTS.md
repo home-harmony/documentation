@@ -54,7 +54,7 @@ Frontend-specific rules (auto-included by [`../frontend-web/AGENTS.md`](../front
 
 - **Persistent Context**: [`.ai/context/project.md`](./.ai/context/project.md) · [`.ai/context/decisions.md`](./.ai/context/decisions.md)
 - **Research Spikes (Facts Only)**: [`research/`](./research/README.md)
-- **Architecture Decision Records**: [`decisions/`](./decisions/README.md) (ADRs `0001`–`0022`)
+- **Architecture Decision Records**: [`decisions/`](./decisions/README.md) (ADRs `0001`–`0025`)
 - **Behavior Specifications**: [`../backend/specs/`](../backend/specs/README.md) (`VO`, `FM`, `LD`, `LN`, `BG`, `AU`)
 
 ---

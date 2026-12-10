@@ -37,6 +37,7 @@ An **Architectural Decision Record (ADR)** is a lightweight document capturing a
 | [0022](0022-frontend-web-structure-and-styling.md) | Frontend Web Module Organization, Suffixless Role Folders, and Three-Layer Styling | **Accepted** | 2026-11-27 |
 | [0023](0023-domain-crate-bounded-context-modules.md) | Domain Crate Organized as Bounded-Context Modules | **Accepted** | 2026-12-04 |
 | [0024](0024-retain-angular-over-svelte.md) | Retain Angular for the Web SPA After the Svelte 5 Spike | **Accepted** | 2026-12-09 |
+| [0025](0025-api-contract-and-typescript-dto-conventions.md) | REST API Contract and TypeScript DTO Conventions | **Accepted** | 2026-12-10 |
 
 ---
 
