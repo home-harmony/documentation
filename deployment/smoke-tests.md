@@ -418,7 +418,7 @@ aws lambda invoke --function-name "familyledger-debt-events-${ENV}" --region "$R
 `services-template.yaml` allows `http://localhost:4200` in CORS when `Environment=dev`, and `template.yaml` defaults the Cognito callbacks to `http://localhost:4200/auth/{callback,logout}`. In your `frontend-web/` clone, fill `src/environments/environment.ts` locally (never commit real values):
 
 ```ts
-import type { AppConfig } from '../app/core/config/app-config';
+import type { AppConfig } from '../app/core/config/models/app-config';
 
 export const environment: AppConfig = {
   production: false,

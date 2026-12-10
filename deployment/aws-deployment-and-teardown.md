@@ -716,7 +716,7 @@ $DIST_ID = aws cloudformation list-stack-resources --stack-name "familyledger-co
 # 1. Generate production environment config (from Step 7 outputs)
 Set-Location $FRONTEND_DIR
 @"
-import type { AppConfig } from '../app/core/config/app-config';
+import type { AppConfig } from '../app/core/config/models/app-config';
 
 export const environment: AppConfig = {
   production: true,
@@ -763,7 +763,7 @@ export DIST_ID="$(aws cloudformation list-stack-resources --stack-name "familyle
 # 1. Generate production environment config (from Step 7 outputs)
 cd "$FRONTEND_DIR"
 cat > src/environments/environment.prod.ts <<EOF
-import type { AppConfig } from '../app/core/config/app-config';
+import type { AppConfig } from '../app/core/config/models/app-config';
 
 export const environment: AppConfig = {
   production: true,
@@ -882,7 +882,7 @@ As remaining bounded contexts and clients ship across Sprints 4–7 (`accounts_s
 
 ### 4.4 Upgrading an Existing Sprint 2/3 Environment to Sprint 4
 
-Environments bootstrapped before Sprint 4 need the **44** migrations (adding `debt_loans.payment_due_day` and `debt_loans_same_currency` CHECK in `000009`, the 6 `debt_loan_payments` choreography/reversal columns + FKs and the 5 `purpose` / `prev_payment_due_day` / ledger sync bookkeeping columns (`ledger_attempts`, `last_republished_at`, `ledger_failed_at`, `IMP-0`/`IMP-12`) in `000010`, `(family_id, loan_id, paid_at, id)` index in `000027`, the 2 async reconciliation-sweep indexes `20261209000001`–`20261209000002`, PK UUID v4/v7 `CHECK` constraints, and `11` seeded system loan kinds) plus `debt_planner_service`, `ledger_events`, and `debt_events` (`core` and `data` stack templates are unchanged unless rebuilding `migrate_runner`).
+Environments bootstrapped before Sprint 4 need the **44** migrations (adding `debt_loans.payment_due_day` and `debt_loans_same_currency` CHECK in `000009`, the 6 `debt_loan_payments` choreography/reversal columns + FKs and the 5 `purpose` / `prev_payment_due_day` / ledger sync bookkeeping columns (`ledger_attempts`, `last_republished_at`, `ledger_failed_at`, `IMP-0`/`IMP-12`) in `000010`, `(family_id, loan_id, paid_at, id)` index in `000027`, the 2 async reconciliation-sweep indexes `20261209000001`–`20261209000002`, PK UUID v4/v7 `CHECK` constraints, and `11` seeded system loan kinds) plus `debt_planner_service`, `ledger_events`, and `debt_events` (the `data` stack template is unchanged unless rebuilding `migrate_runner`; the `core` template changed on 2026-12-10, see step 6).
 
 > [!IMPORTANT]
 > **Dev schema recreation required (one-time, dev only, `S4-P0-15` B; again for `IMP-0`, 2026-12-09, which added the `debt_loan_payments` columns in place).** Both Sprint 3 (`as_of TIMESTAMPTZ NOT NULL`) and Sprint 4 (consolidated baseline `CREATE TABLE` tables, `payment_due_day`, `debt_loans_same_currency`, non-null `debt_loan_payments` columns, and PK UUID v4/v7 `CHECK`s across 44 migrations / 26 async indexes) edited existing baseline `CREATE TABLE` migrations in place because Aurora DSQL cannot `ALTER COLUMN … SET NOT NULL` and no production data existed. Against an older cluster, `migrate_runner` fails checksum verification (`migration ... was previously applied but has been modified`). Recreate the schema cleanly:
@@ -903,7 +903,7 @@ Then run, in this order:
    Without it, both Lambdas fail with `42501 permission denied for table account_balance_snapshots`.
 4. **Deploy `services`**: [Step 6](#step-6-build-service-lambdas-arm64--deploy-the-services-stack-familyledger-services-env). This deploys `family_service`, `accounts_service`, `ledger_service`, `debt_planner_service`, `snapshot_worker`, `ledger_events`, and `debt_events` along with their SQS queues, DLQs, EventBridge rules, Scheduler jobs, and inline IAM policies on `familyledger-service-role-{env}`.
 5. **Sync outputs**: [Step 7](#step-7-synchronize-all-3-stack-outputs-to-backendenvenv--smoke-check). On a new cluster, `DSQL_*` changes, and `API_GATEWAY_URL` changes too if you recreated `services`.
-6. **Deploy the SPA** from the matching `frontend-web/` revision: [Step 8](#step-8-build--deploy-frontend-angular-spa-frontend-web-to-s3--cloudfront). Old SPA builds that still send the role `"other"` get `400 INVALID_JSON`.
+6. **Redeploy `core`, then deploy the SPA.** First redeploy `core` with the same command and parameters as [Step 2](#step-2-deploy-the-core-stack-familyledger-core-env). The 2026-12-10 template fixes the CloudFront CSP `connect-src`: it now names the region (`https://*.execute-api.<region>.amazonaws.com`, `https://*.auth.<region>.amazoncognito.com`). Browsers ignore a wildcard in the middle of a host name, so the old policy blocked the SPA's API calls on CloudFront. No resource is replaced: the response headers policy updates in place and CloudFront picks it up within minutes. Then deploy the SPA from the matching `frontend-web/` revision: [Step 8](#step-8-build--deploy-frontend-angular-spa-frontend-web-to-s3--cloudfront). Old SPA builds that still send the role `"other"` get `400 INVALID_JSON`.
 7. **Verify** with [`smoke-tests.md`](./smoke-tests.md), including the snapshot worker checks (§4.7 below).
 
 ### 4.5 Clean 3-Stack Recreation (Preserving Existing Aurora DSQL Cluster)
