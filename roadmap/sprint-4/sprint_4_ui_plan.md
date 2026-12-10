@@ -1,0 +1,101 @@
+# Sprint 4 — Phase 2 UI Plan (`frontend-web/features/debt/`)
+
+- **Status**: ✅ Decided (2026-12-10) — refines [`sprint_4_plan.md`](./sprint_4_plan.md) §6 (U0–U4). The human approved every recommended option in §3 (`UI-1`…`UI-5`) on 2026-12-10.
+- **Starts from**: Gate 2 met (2026-12-10); `frontend-web` `feature/sprint-4` at `ac7a5f2` (ADR-0024 refactor merged, Angular 22.3.3).
+- **Contract**: [`api-design.md` §2.5](../../architecture/api-design.md#25-debt-planner--repayment-optimizer-debt_planner_service) is the wire truth; where §6 of the sprint plan differs, this file and the API doc win.
+
+---
+
+## 1. What changed since §6 was written
+
+| Change | Source | Effect on the UI |
+| :--- | :--- | :--- |
+| ADR-0024 refactor merged | `frontend-web` PR #3 | New code follows rules §5 from the start: `httpResource` for reads, `async` Promise writes in `services/`, signal forms, no `rxjs` in pages/components/stores (ESLint **error**). Reuse `shared/components/dialog-shell` and `cursor-pagination`. |
+| `payment_due_day` (1..31) on loans | `IMP-3`, `LN-49` | Register/Edit dialog gets a due-day field (defaults to the day of `next_payment_date`); `422 INVALID_PAYMENT_DUE_DAY`. Detail shows it. |
+| Payment `purpose: installment \| extra` (required) | `IMP-4`, `LN-18` | Record-payment dialog gets a purpose control. Installment moves the schedule one month; extra never does. |
+| `paid_at` window | `IMP-7`, `LN-50` | Date picker limited to `max(opened_at, latest non-reversed paid_at)` … tomorrow; `422 INVALID_PAYMENT_DATE` still mapped. |
+| `ledger_status: "failed"` | `IMP-12`, `LN-51` | Third badge state next to `pending` / `ledgerized`. |
+| `PLAN_HORIZON_EXCEEDED` removed | `IMP-15`, `LN-38` | Planner shows unpaid loans (`payoff_month: null`) as "not paid off within 50 years", not as an error. |
+| B6 reversal shipped | 2026-12-09 | Reverse dialog is buildable now (decision **UI-1**). |
+| Bundle metric | `REFACTORING-PLAN.md` §5 | The `≤ 215 KB` total-JS figure was a no-regression check for the refactor. A new lazy route adds to total JS by design; see **UI-3**. |
+
+## 2. Slices (refined)
+
+Every screen and dialog passes the **UI mock approval gate** first (§4). Each slice is one PR to `feature/sprint-4` and passes `pnpm lint && pnpm test && pnpm build`.
+
+### U0 — Foundation (1 d)
+
+- Lazy `/workspace/loans` child route (`features/debt/debt.routes.ts`); `AppShell` placeholder (`showDebtPlaceholder`) becomes a live nav link gated by `canViewLoans`.
+- `WorkspaceStore`: `canManageLoans` (Owner/Member). Payments are gated per payer account (see U2), not by a store flag.
+- `shared/models/financial.ts`: `NonNegativeMoneyDto`; `features/debt/models/`: `LoanKindResponse`, `LoanResponse` (incl. `payment_due_day`, `balance_source`), `LoanPaymentResponse` (incl. `purpose`, `ledger_status` with `failed`), `RepaymentPlanResponse`, request types.
+- `features/debt/services/debt-api.ts`: request builders for `GET /loan-kinds`, `/loans`, `/loans/{id}`, `/loans/{id}/payments`; `async` writes for the 9 mutations and `generatePlan`.
+- i18n EN/RU: the **22 codes not yet localized** — `INVALID_LOAN_KIND_ID`, `INVALID_LOAN_ID`, `INVALID_LOAN_PAYMENT_ID`, `LOAN_KIND_NOT_FOUND`, `LOAN_NOT_FOUND`, `LOAN_PAYMENT_NOT_FOUND`, `LOAN_NOT_ACTIVE`, `INVALID_STATUS_TRANSITION`, `CANNOT_MODIFY_SYSTEM_LOAN_KIND`, `PAYMENT_NOT_LATEST`, `PAYMENT_ALREADY_REVERSED`, `LOAN_DELETED`, `LOAN_KIND_DELETED`, `NEGATIVE_AMOUNT`, `LOAN_OVERPAYMENT`, `INVALID_PAYMENT_DUE_DAY`, `INVALID_PAYMENT_DATE`, `EXCHANGE_RATE_UNAVAILABLE`, `INVALID_LOAN_NAME`, `INVALID_LENDER_NAME`, `INVALID_LOAN_KIND_NAME`, `INVALID_INTEREST_RATE` — plus the 11 system loan-kind names by `code`.
+- Shared `PercentDisplay` (formats the `annual_interest_rate_percent` string; no JS math).
+- Ledger feed (`U0-A`): `loan_payment` rows get a "Loan payment" badge linking to `/workspace/loans` when `canViewLoans()`, plain badge otherwise; no import of `features/debt`.
+- **Tests**: RBAC selectors for 4 roles + Guest with `view_loans` vs `view_all_transactions` only; ESLint boundary (`features/debt` ↛ `features/accounts|ledger`); EN/RU parity.
+
+### U1 — Portfolio, loan dialogs, loan kinds (1.5 d)
+
+- **Portfolio** `/workspace/loans`: loans grouped by kind; per loan: name, lender, balance (`MoneyDisplay`), rate (`PercentDisplay`), monthly payment, next payment date + due day, status badge; totals **per currency** (no cross-currency sum). Toggle "show deleted". Empty state with "Register a loan".
+- **Register / Edit dialog** (signal form): kind combobox (system + custom, deleted kinds hidden for new choices but shown for a loan that already has one, `LN-05`), name, lender, principal, current balance, monthly payment (one currency, chosen once), rate as percent string, next payment date, due day, opened at, expected payoff. On edit: principal, currency and `opened_at` read-only; status `active ↔ paused` only; `paid_off` shown read-only. Help text: credit-card debt is entered as a fixed-balance loan until Sprint 5.
+- **Delete loan** confirm dialog.
+- **Loan kinds dialog**: system kinds read-only; family kinds create / rename / delete.
+- **Tests**: 4-role visibility (Child no route; Guest read-only), immutable fields, `409`/`410`/`422` mapping, due-day default.
+
+### U2 — Loan detail, payments, reversal (1.75 d + 0.25 d reversal)
+
+- **Detail** `/workspace/loans/:id`: metadata, suggested next payment, payment history via `cursor-pagination` (keyset), ledger badge `pending` / `ledgerized` / `failed`, reversed rows struck through with the reversal date. `410 LOAN_DELETED` → "loan deleted" state.
+- **Record payment** dialog (signal form, decimal strings only): purpose (`installment` pre-filled from `suggested_next_payment`; `extra` pre-filled as principal = amount, interest = `0.00`; see **UI-4**), amount / principal / interest with `principal + interest == amount` checked on decimal strings, `paid_at` within the `LN-50` window, payer account picker (see **UI-2**), **idempotency key generated once per dialog open and reused on retry**, confirm step showing split + payer + purpose.
+- **Reverse latest payment** confirm dialog (if **UI-1** = must-have): only on the latest non-reversed row; shows the balance and next payment date that will be restored; `409 PAYMENT_NOT_LATEST` / `PAYMENT_ALREADY_REVERSED` mapped.
+- **Tests**: split validation without floats, key reuse on retry, `409`/`410`/`422`, Guest payer filtering, reverse only on latest.
+
+### U3 — Repayment planner (1 d)
+
+- `/workspace/loans/plan` (declared **before** `:id`). Extra-budget input (home currency, decimal string) → two calls (`avalanche`, `snowball`), each returning its own baseline.
+- Summary table: baseline vs Avalanche vs Snowball — months, payoff month, total interest, interest saved, months saved.
+- Per-loan payoff-order table; `negative_amortization` warning; loans with `payoff_month: null` shown as "not paid off within 50 years" (`LN-38`); `excluded_loans` listed with their status.
+- Monthly balance table (up to 600 months; see **UI-5**).
+- `422 EXCHANGE_RATE_UNAVAILABLE`: message listing `missing_pairs`, with the hint that Sprint 4 has no stored rates, so loans in another currency must be paused to plan.
+- No chart (Sprint 5).
+- **Tests**: tables render server strings unchanged, error states, route order.
+
+### U4 — Hardening (0.25 d)
+
+Production budgets, CSP check (no inline scripts/styles beyond the policy), basic a11y (labels, focus trap in dialogs, keyboard on tables), 2-axis code review, debt-chunk size recorded (**UI-3**).
+
+**Total ≈ 6 d** (5.5 d from §6 + 0.25 d B10 fields + 0.25 d reversal dialog).
+
+## 3. Decisions (human, 2026-12-10)
+
+| ID | Question | Options | Decision |
+| :--- | :--- | :--- | :--- |
+| **UI-1** | Is the U2 **reverse-payment dialog** must-have? | **A.** Must-have in Sprint 4 (+0.25 d). **B.** Sprint 5. | ✅ **A** — the backend shipped, the risk row in §7 assumed it was missing, and without it a wrong payment cannot be fixed from the UI. |
+| **UI-2** | **Payer account picker** for members/guests with only `record_own_transactions` | **A.** Show only accounts the caller may record on (all with `record_any_transaction`, own accounts otherwise), in the loan currency. **B.** Show all accounts and let the server answer `403`. | ✅ **A**, still mapping `403 INSUFFICIENT_ROLE`. |
+| **UI-3** | **Bundle metric** after the refactor | **A.** Keep Angular `initial` budgets unchanged and add a target for the lazy debt chunk (≤ 30 KB gzip), recorded in U4. **B.** Keep `≤ 215 KB` total JS (would need cuts elsewhere). | ✅ **A** — the 215 KB was the refactor's no-regression check, not a product budget. |
+| **UI-4** | **Extra payment** pre-fill | **A.** principal = amount, interest = `0.00`, both editable. **B.** Same suggested split as an installment. | ✅ **A** — an extra payment normally goes all to principal. |
+| **UI-5** | **Monthly balance table** size (up to 600 rows × loans) | **A.** Year rows, expandable to months. **B.** First 24 months + "show all". **C.** Full table. | ✅ **A** — readable for 30-year mortgages; the layout is confirmed at mock M7. |
+
+## 4. Mock approval gate
+
+Mocks use the OKLCH tokens in `frontend-web/src/styles.css`, are interactive, and are approved one slice at a time before templates are written:
+
+| Mock | Slice |
+| :--- | :--- |
+| M1 Loans portfolio (incl. empty state, Guest read-only) | U1 |
+| M2 Register / Edit loan dialog | U1 |
+| M3 Loan kinds dialog | U1 |
+| M4 Loan detail with payment history and ledger badges | U2 |
+| M5 Record payment dialog (form → confirm) | U2 |
+| M6 Reverse payment dialog | U2 (if UI-1 = A) |
+| M7 Repayment planner | U3 |
+
+Delete-loan uses the existing confirm pattern (`delete-account-dialog`) and needs no separate mock.
+
+## 5. Order of work
+
+1. ~~Human decides UI-1 … UI-5.~~ Done 2026-12-10 (all A).
+2. U0 (no mock needed: route, models, API service, i18n, badge).
+3. Mocks M1–M3 → approval → U1.
+4. Mocks M4–M6 → approval → U2.
+5. Mock M7 → approval → U3.
+6. U4, then Gate 3 (sprint plan §6).
