@@ -3,6 +3,7 @@
 * **Status**: Accepted
 * **Date**: 2026-11-26
 * **Deciders**: Project Owner / HomeHarmony Engineering Team
+* **Confirmed by**: [ADR-0024](0024-retain-angular-over-svelte.md) (Svelte 5 spike, 2026-12-09)
 * **Research**: [Angular UI Libraries for FamilyLedger: Five Newer Candidates](../research/Angular%20UI%20Libraries%20for%20FamilyLedger%20Five%20Newer%20Candidates.md)
 
 ---
@@ -13,6 +14,7 @@ With the Sprint 2 backend (`family_service`, multi-family `X-Family-Id` auth mid
 
 Per [ADR-0018](0018-ai-native-modular-platform-and-sdui.md), the Angular Web SPA serves both as the full-parity family financial hub (rich forms, tables, date pickers, multi-currency analytics charts) and the **Admin Control Plane** (RBAC governance, member permissions, future categorization rules and AI budget settings). Meanwhile, `template.yaml` already enforces strict production constraints on the SPA:
 * **CloudFront CSP**: `script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://*.execute-api.*.amazonaws.com https://cognito-idp.*.amazonaws.com https://*.amazoncognito.com; frame-ancestors 'none'`.
+  * *Implementation note (2026-12-10):* browsers accept `*` only as the leftmost host label and ignore the two mid-host wildcard sources above, which blocked API calls on CloudFront. `template.yaml` now names the stack region: `connect-src 'self' https://*.execute-api.${AWS::Region}.amazonaws.com https://cognito-idp.${AWS::Region}.amazonaws.com https://*.auth.${AWS::Region}.amazoncognito.com`. The intent of this decision (only `self`, API Gateway and Cognito) is unchanged.
 * **API Gateway JWT Authorizer**: Requires the **Cognito `IdToken`** (`aud` == Web Client ID, `email_verified == "true"`) in `Authorization: Bearer <id_token>`, plus `X-Family-Id` for all family-scoped routes ([ADR-0011](0011-multi-family-membership.md)).
 * **Error Localization**: Backend returns RFC 9457 `application/problem+json` with machine-readable `error.code`; the frontend must never expose raw backend diagnostic strings as primary user-facing text ([`api-design.md`](../architecture/api-design.md)).
 

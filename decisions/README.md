@@ -19,9 +19,9 @@ An **Architectural Decision Record (ADR)** is a lightweight document capturing a
 | [0004](0004-multi-repo-organization.md) | Multi-Repository Structure under Umbrella Workspace | **Accepted** | 2026-06-16 |
 | [0005](0005-decimal-precision-money.md) | Exact Decimal Precision for Monetary Arithmetic | **Accepted** | 2026-06-16 |
 | [0006](0006-account-balance-snapshot.md) | Separate Account Balance into Snapshot Table | **Accepted** | 2026-08-26 (rev. 2026-12-02) |
-| [0007](0007-loan-kind-dictionary.md) | Loan Kind as Extensible Dictionary (System + Family-Defined) | **Accepted** | 2026-08-26 |
-| [0008](0008-loan-payment-child-entity.md) | LoanPayment as Explicit Child Entity of the Loan Aggregate | **Accepted** | 2026-08-26 |
-| [0009](0009-event-driven-loan-payment-ledger.md) | Event-Driven Loan Payment Ledgerization via EventBridge | **Accepted** | 2026-08-26 |
+| [0007](0007-loan-kind-dictionary.md) | Loan Kind as Extensible Dictionary (System + Family-Defined) | **Accepted** | 2026-08-26 (rev. 2026-12-04) |
+| [0008](0008-loan-payment-child-entity.md) | LoanPayment as Explicit Child Entity of the Loan Aggregate | **Accepted** | 2026-08-26 (rev. 2026-12-04) |
+| [0009](0009-event-driven-loan-payment-ledger.md) | Event-Driven Loan Payment Ledgerization via EventBridge | **Accepted** | 2026-08-26 (rev. 2026-12-04) |
 | [0010](0010-insurance-linked-recurring-payment.md) | Loan-Bound Insurance Modelled as a Linked RecurringPayment | **Accepted** | 2026-08-26 |
 | [0011](0011-multi-family-membership.md) | A User May Belong to Multiple Family Workspaces Simultaneously | **Accepted** | 2026-08-26 |
 | [0012](0012-immutable-ledger-transactions.md) | Ledger Transactions Are Immutable — Corrections Via Reversal Pattern | **Accepted** | 2026-08-26 (rev. 2026-12-02) |
@@ -35,7 +35,8 @@ An **Architectural Decision Record (ADR)** is a lightweight document capturing a
 | [0020](0020-atomic-aggregate-update-port.md) | Atomic Aggregate Update Port and Targeted Writes on Aurora DSQL | **Accepted** | 2026-11-27 |
 | [0021](0021-angular-spa-architecture-and-ui-library.md) | Angular Web SPA Architecture, UI Component Library, and Cognito Auth Flow | **Accepted** | 2026-11-26 |
 | [0022](0022-frontend-web-structure-and-styling.md) | Frontend Web Module Organization, Suffixless Role Folders, and Three-Layer Styling | **Accepted** | 2026-11-27 |
-| [0023](0023-domain-crate-bounded-context-modules.md) | Domain Crate Organized as Bounded-Context Modules | **Proposed** | 2026-12-04 |
+| [0023](0023-domain-crate-bounded-context-modules.md) | Domain Crate Organized as Bounded-Context Modules | **Accepted** | 2026-12-04 |
+| [0024](0024-retain-angular-over-svelte.md) | Retain Angular for the Web SPA After the Svelte 5 Spike | **Accepted** | 2026-12-09 |
 
 ---
 

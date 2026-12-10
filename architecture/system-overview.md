@@ -77,7 +77,7 @@ flowchart TD
 | `family_service` | Workspace, members, invite tokens, role permissions | API Gateway |
 | `accounts_service` | Payment accounts (cards, bank, cash), monthly balance snapshots | API Gateway, EventBridge Scheduler |
 | `ledger_service` | Transactions, amendments/reversals, P2P transfers, cash withdrawals | API Gateway, EventBridge (`LoanPaymentRecorded`) |
-| `debt_planner_service` | Loans, custom loan kinds, payments, avalanche/snowball plan generation | API Gateway, EventBridge (`LoanPaymentLedgerized`, `TransactionRecorded`) |
+| `debt_planner_service` | Loans, custom loan kinds, payments, avalanche/snowball plan generation | API Gateway, EventBridge (`LoanPaymentLedgerized`, `LoanPaymentReversalLedgerized`), EventBridge Scheduler (reconciliation sweep) |
 | `recurring_service` | Fixed bills, subscriptions, rent, loan-bound insurance, committed amounts | API Gateway, EventBridge (`LoanPaidOff`) |
 | `budget_service` | Monthly budgets, draft approval flow, envelope tracking, alert thresholds | API Gateway, EventBridge Scheduler, EventBridge (`TransactionRecorded`) |
 | `planning_service` | Goal-based savings timelines and contribution tracking | API Gateway, EventBridge |

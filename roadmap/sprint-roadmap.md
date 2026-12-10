@@ -1,6 +1,6 @@
 # Sprint Roadmap (S1 – S7) — FamilyLedger
 
-Total Estimated Development Timeline: **~15 Weeks** (Part-time / Agentic acceleration).
+Total Estimated Development Timeline: **~16 Weeks** (Part-time / Agentic acceleration).
 
 ---
 
@@ -10,10 +10,10 @@ Total Estimated Development Timeline: **~15 Weeks** (Part-time / Agentic acceler
 Sprint 1 (Weeks 1–2)  ──► AWS Infra, Aurora DSQL (34 Migrations), EventBridge, Rust Workspace, Migrations Runner
 Sprint 2 (Weeks 3–4)  ──► Identity & Family Context, Multi-Family Auth (X-Family-Id), Granular Permissions
 Sprint 3 (Weeks 5–7)  ──► Payment Accounts & Snapshots, Ledger Core (Immutable/Amendments), FX Transfers
-Sprint 4 (Weeks 8–10) ──► Debt Planner: Extensible Kinds, LoanPayment Child Entity, EventBridge Sync, Avalanche/Snowball
-Sprint 5 (Weeks 11–12)──► Budget Approval Flow, Loan-Bound Insurance, Savings Goals, Daily FX Fetcher (BNM)
-Sprint 6 (Weeks 13–14)──► Scheduled Automation, Notifications (Push/FCM), Offline Caching, OCC Hardening
-Sprint 7 (Week 15)    ──► E2E Test Suite, Multi-Tenant Security Audit, Load Testing, Family Beta Launch
+Sprint 4 (Weeks 8–11) ──► Debt Planner: Extensible Kinds, LoanPayment Child Entity, EventBridge Sync, Avalanche/Snowball
+Sprint 5 (Weeks 12–13)──► Budget Approval Flow, Loan-Bound Insurance, Savings Goals, Daily FX Fetcher (BNM)
+Sprint 6 (Weeks 14–15)──► Scheduled Automation, Notifications (Push/FCM), Offline Caching, OCC Hardening
+Sprint 7 (Week 16)    ──► E2E Test Suite, Multi-Tenant Security Audit, Load Testing, Family Beta Launch
 ```
 
 ---
@@ -39,15 +39,17 @@ Sprint 7 (Week 15)    ──► E2E Test Suite, Multi-Tenant Security Audit, Loa
 * **Keyset Pagination**: Keyset cursor pagination with time-sortable UUID v7.
 * **Domain Event Publishing**: Rust services publish typed domain events directly to EventBridge upon DSQL commit (ADR-0017).
 
-### Sprint 4 (3 Weeks)
+### Sprint 4 (4 Weeks — extended from 3, see [`sprint_4_plan.md`](./sprint-4/sprint_4_plan.md) `S4-P0-1`) — ✅ Implementation complete (2026-12-10; SPA dev deploy, browser smoke test and merge pending)
 * **Debt Planner Context**: Loan registry and `RepaymentPlanCalculator` domain service.
 * **Extensible Loan Kinds**: System-wide seed taxonomy and custom per-family loan kinds (`debt_loan_kinds`, ADR-0007).
 * **LoanPayment Child Entity**: Dedicated child entity enforcing `principal_portion + interest_portion == amount` invariant (ADR-0008).
 * **Event-Driven Ledgerization**: `LoanPaymentRecorded` $\rightarrow$ EventBridge $\rightarrow$ `ledger_service` creates `loan_payment` transaction $\rightarrow$ `LoanPaymentLedgerized` (ADR-0009).
-* **Credit Card Debt Linking**: Explicit account linkage (`linked_account_id`) with event-driven balance synchronization from card spending (`TransactionRecorded`, ADR-0014).
-* **Debt Payoff Engine**: Automated Avalanche and Snowball optimization algorithms factoring in composite `DebtServiceCost`. 95%+ unit test coverage.
+* **Debt Payoff Engine**: Automated Avalanche and Snowball optimization algorithms factoring in composite `DebtServiceCost`. 95%+ unit test coverage. Plans computed on demand (stored plans move to Sprint 5).
+* *Moved to Sprint 5 by the Sprint 4 cut line:* credit-card debt linking, stored plans with staleness, planner chart. Payment reversal (planned as Sprint 4 stretch) shipped in Sprint 4 (B6, with its UI).
+* **Debt Planner web UI**: loans portfolio, loan detail with record and reverse payment, and repayment planner tables (Avalanche vs Snowball vs baseline).
 
 ### Sprint 5 (2 Weeks)
+* **Debt Planner carry-over (from Sprint 4)**: Credit card debt linking (`linked_account_id`) with the loan balance **derived** from the card's ledger balance (ADR-0014, revision pending), stored repayment plans with staleness, planner chart.
 * **Recurring Payments Context**: Utilities, subscriptions, rent registry, and loan-bound insurance (`linked_loan_id`, ADR-0010).
 * **Monthly Budget & Governance**: `MonthlyBudget` lifecycle (`Draft` $\rightarrow$ `Active`) with Owner review, limit adjustments, and formal approval endpoint (`POST /budget/{y}/{m}/approve`, ADR-0013).
 * **Future Planning Context**: Savings goals timelines and `GoalContribution` child entity tracking.

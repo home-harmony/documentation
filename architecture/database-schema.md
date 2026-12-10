@@ -1,7 +1,8 @@
 # Database Schema Specification — Aurora DSQL
 
 All tables and indexes conform to Aurora DSQL constraints:
-- **Primary Key Strategy**: UUID v7 (`Uuid::now_v7()`) for high-throughput time-series and append logs; UUID v4 (`Uuid::new_v4()` / `gen_random_uuid()`) for security tokens and low-frequency aggregate roots. See [Aurora DSQL PK Guide](aurora-dsql.md#4-primary-key-strategy-uuid-v4-vs-uuid-v7-rfc-9562).
+- **Primary Key Strategy**: UUID v7 (`Uuid::now_v7()`) for high-throughput time-series and append logs; UUID v4 (`Uuid::new_v4()`) for security tokens and low-frequency aggregate roots. See [Aurora DSQL PK Guide](aurora-dsql.md#4-primary-key-strategy-uuid-v4-vs-uuid-v7-rfc-9562).
+- **PK Generation & Version Enforcement**: Primary keys have **no SQL `DEFAULT`** — the application's typed IDs (`domain::shared_kernel::ids`) are the only generator. Each PK carries a named CHECK `<table>_id_uuid_v4` / `<table>_id_uuid_v7`: `CHECK (substr(id::text, 15, 1) = '<4|7>' AND substr(id::text, 20, 1) IN ('8','9','a','b'))` (RFC 9562 version nibble + variant; equivalent to `uuid_extract_version(id) = <4|7>`, which PostgreSQL 16 lacks). The blocks below abbreviate it as a comment.
 - **Referential Integrity**: Explicit DB Foreign Keys (`REFERENCES`) ensuring integrity across bounded contexts.
 - **Semi-Structured Attributes**: Native `JSONB` data types for structured document storage (`permissions`, `frequency_config`, `projection`, `tags`).
 - **Deletions**: Soft-deletes (`deleted_at TIMESTAMPTZ NULL`) with `ON DELETE RESTRICT` semantics.
@@ -17,7 +18,7 @@ All tables and indexes conform to Aurora DSQL constraints:
 #### `family_families`
 ```sql
 CREATE TABLE family_families (
-  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id              UUID PRIMARY KEY,  -- CHECK family_families_id_uuid_v4
   name            VARCHAR(200)  NOT NULL,
   home_currency   CHAR(3)       NOT NULL DEFAULT 'USD',
   created_at      TIMESTAMPTZ   NOT NULL DEFAULT now(),
@@ -28,11 +29,11 @@ CREATE TABLE family_families (
 #### `family_members`
 ```sql
 CREATE TABLE family_members (
-  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id              UUID PRIMARY KEY,  -- CHECK family_members_id_uuid_v4
   family_id       UUID          NOT NULL REFERENCES family_families(id),
   user_id         UUID          NOT NULL,        -- Cognito sub
   display_name    VARCHAR(100)  NOT NULL,
-  role            VARCHAR(10)   NOT NULL CHECK (role IN ('owner','member','child','guest')), -- migrated from 'other' -> 'guest' in Sprint 3 Slice B0
+  role            VARCHAR(10)   NOT NULL CONSTRAINT family_members_role_check CHECK (role IN ('owner','member','child','guest')),
   permissions     JSONB         NOT NULL DEFAULT '[]'::jsonb,  -- JSON array of Permission flags (used when role = 'guest')
   relationship    VARCHAR(50),                    -- e.g. 'Grandma', 'Cousin'
   joined_at       TIMESTAMPTZ   NOT NULL DEFAULT now(),
@@ -45,10 +46,10 @@ CREATE TABLE family_members (
 #### `family_invite_tokens`
 ```sql
 CREATE TABLE family_invite_tokens (
-  id              UUID          PRIMARY KEY DEFAULT gen_random_uuid(),
+  id              UUID          PRIMARY KEY,  -- CHECK family_invite_tokens_id_uuid_v4
   token_hash      CHAR(64)      NOT NULL UNIQUE,
   family_id       UUID          NOT NULL REFERENCES family_families(id),
-  role            VARCHAR(10)   NOT NULL CHECK (role IN ('member','child','guest')), -- migrated from 'other' -> 'guest' in Sprint 3 Slice B0
+  role            VARCHAR(10)   NOT NULL CONSTRAINT family_invite_tokens_role_check CHECK (role IN ('member','child','guest')),
   permissions     JSONB         NOT NULL DEFAULT '[]'::jsonb,  -- JSON array of Permission flags for Role::Guest invites
   relationship    VARCHAR(50),
   created_by      UUID          NOT NULL,
@@ -66,13 +67,13 @@ CREATE TABLE family_invite_tokens (
 #### `payment_accounts`
 ```sql
 CREATE TABLE payment_accounts (
-  id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                  UUID PRIMARY KEY,  -- CHECK payment_accounts_id_uuid_v4
   family_id           UUID          NOT NULL REFERENCES family_families(id),
   owner_member_id     UUID          NOT NULL,
   name                VARCHAR(200)  NOT NULL,
   kind                VARCHAR(20)   NOT NULL CHECK (kind IN ('credit_card','debit_card','cash','bank_account')),
   currency            CHAR(3)       NOT NULL,
-  opening_balance     NUMERIC(19,4) NOT NULL DEFAULT 0, -- immutable initial balance added via ALTER TABLE in Sprint 3 Slice B0
+  opening_balance     NUMERIC(19,4) NOT NULL DEFAULT 0, -- immutable initial balance
   credit_limit        NUMERIC(19,4),             -- CreditCard only
   last_four           VARCHAR(4),
   bank_name           VARCHAR(100),
@@ -88,7 +89,7 @@ CREATE TABLE payment_accounts (
 #### `account_balance_snapshots`
 ```sql
 CREATE TABLE account_balance_snapshots (
-  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id              UUID PRIMARY KEY,  -- CHECK account_balance_snapshots_id_uuid_v7
   account_id      UUID          NOT NULL,
   family_id       UUID          NOT NULL REFERENCES family_families(id),
   year_month      CHAR(7)       NOT NULL,  -- 'YYYY-MM', e.g. '2026-03'
@@ -108,7 +109,7 @@ CREATE TABLE account_balance_snapshots (
 #### `ledger_categories`
 ```sql
 CREATE TABLE ledger_categories (
-  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id          UUID PRIMARY KEY,  -- CHECK ledger_categories_id_uuid_v4
   family_id   UUID REFERENCES family_families(id), -- NULL = system default
   name        VARCHAR(100) NOT NULL,
   kind        VARCHAR(10)  NOT NULL CHECK (kind IN ('income','expense','transfer')),
@@ -121,7 +122,7 @@ CREATE TABLE ledger_categories (
 #### `ledger_transactions`
 ```sql
 CREATE TABLE ledger_transactions (
-  id                          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                          UUID PRIMARY KEY,  -- CHECK ledger_transactions_id_uuid_v7
   family_id                   UUID          NOT NULL REFERENCES family_families(id),
   recorded_by                 UUID          NOT NULL,
   kind                        VARCHAR(20)   NOT NULL CHECK (kind IN ('income','expense','transfer','cash_withdrawal','loan_payment','reversal')),
@@ -155,7 +156,7 @@ CREATE TABLE ledger_transactions (
 #### `debt_loan_kinds`
 ```sql
 CREATE TABLE debt_loan_kinds (
-  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id          UUID PRIMARY KEY,  -- CHECK debt_loan_kinds_id_uuid_v4
   family_id   UUID REFERENCES family_families(id), -- NULL = system-wide standard kind
   code        VARCHAR(50)  NOT NULL,
   name        VARCHAR(200) NOT NULL,
@@ -168,10 +169,12 @@ CREATE TABLE debt_loan_kinds (
 );
 ```
 
+*Sprint 4 (`B0` — ADR-0007 rev. 2026-12-04)*: system kinds (`family_id IS NULL`, `is_system = true`) are **not** inserted by a migration (migrations stay DDL-only). The idempotent Rust seeder in `infrastructure/src/db/seed.rs`, run by `migrate_runner`, inserts them with deterministic RFC 9562 v4 UUIDs (`Uuid::from_u128` constants validated via `LoanKindId::try_from_uuid`) and `ON CONFLICT (id) DO NOTHING`, the same mechanism as the system `ledger_categories`. Family kind `code` is server-generated (`custom_` + 12 hex chars).
+
 #### `debt_loans`
 ```sql
 CREATE TABLE debt_loans (
-  id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                    UUID PRIMARY KEY,  -- CHECK debt_loans_id_uuid_v4
   family_id             UUID          NOT NULL REFERENCES family_families(id),
   name                  VARCHAR(200)  NOT NULL,
   lender                VARCHAR(200),
@@ -181,15 +184,18 @@ CREATE TABLE debt_loans (
   principal_currency    CHAR(3)       NOT NULL,
   balance_value         NUMERIC(19,4) NOT NULL,
   balance_currency      CHAR(3)       NOT NULL,
-  annual_interest_rate  NUMERIC(8,6)  NOT NULL,
+  annual_interest_rate  NUMERIC(8,6)  NOT NULL, -- FRACTION, not percent: 0.2499 = 24.99 %, max 9.999999 (Sprint 4 semantics, ADR-0008 rev.)
   monthly_payment_value NUMERIC(19,4) NOT NULL,
   monthly_payment_curr  CHAR(3)       NOT NULL,
   next_payment_date     DATE          NOT NULL,
+  payment_due_day       SMALLINT      NOT NULL CHECK (payment_due_day BETWEEN 1 AND 31),
   opened_at             DATE          NOT NULL,
   expected_payoff_date  DATE,
   status                VARCHAR(20)   NOT NULL DEFAULT 'active' CHECK (status IN ('active','paid_off','paused')),
   created_at            TIMESTAMPTZ   NOT NULL DEFAULT now(),
   deleted_at            TIMESTAMPTZ,
+  CONSTRAINT debt_loans_same_currency
+    CHECK (principal_currency = balance_currency AND balance_currency = monthly_payment_curr),
   UNIQUE (family_id, id),
   FOREIGN KEY (family_id, linked_account_id) REFERENCES payment_accounts(family_id, id)
 );
@@ -198,7 +204,7 @@ CREATE TABLE debt_loans (
 #### `debt_loan_payments`
 ```sql
 CREATE TABLE debt_loan_payments (
-  id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                    UUID PRIMARY KEY,  -- CHECK debt_loan_payments_id_uuid_v7
   loan_id               UUID          NOT NULL,
   family_id             UUID          NOT NULL REFERENCES family_families(id),
   paid_at               DATE          NOT NULL,
@@ -210,16 +216,35 @@ CREATE TABLE debt_loan_payments (
   linked_transaction_id UUID,
   created_at            TIMESTAMPTZ   NOT NULL DEFAULT now(),
   idempotency_key       UUID          NOT NULL,
+  source_account_id       UUID        NOT NULL, -- Sprint 4 (B0): payer account
+  recorded_by             UUID        NOT NULL, -- Sprint 4 (B0): member who recorded the payment
+  purpose                 VARCHAR(16) NOT NULL CHECK (purpose IN ('installment','extra')), -- IMP-3 (LN-18)
+  prev_next_payment_date  DATE        NOT NULL, -- Sprint 4 (B0): restored by a reversal
+  prev_payment_due_day    SMALLINT    NOT NULL CHECK (prev_payment_due_day BETWEEN 1 AND 31), -- IMP-4 (LN-28)
+  reversed_at             TIMESTAMPTZ,          -- Sprint 4 (B0/B6): set by a reversal
+  reversed_by             UUID,                 -- Sprint 4 (B0/B6)
+  reversal_transaction_id UUID,                 -- Sprint 4 (B0/B6): set when the ledger Reversal row exists
+  ledger_attempts         SMALLINT    NOT NULL DEFAULT 0 CHECK (ledger_attempts >= 0), -- IMP-12 (LN-51)
+  last_republished_at     TIMESTAMPTZ,          -- IMP-12 (LN-51): sweep fairness order
+  ledger_failed_at        TIMESTAMPTZ,          -- IMP-12 (LN-51): set after 8 republishes
   UNIQUE (family_id, idempotency_key),
   FOREIGN KEY (family_id, loan_id) REFERENCES debt_loans(family_id, id),
-  FOREIGN KEY (family_id, linked_transaction_id) REFERENCES ledger_transactions(family_id, id)
+  FOREIGN KEY (family_id, linked_transaction_id) REFERENCES ledger_transactions(family_id, id),
+  FOREIGN KEY (family_id, source_account_id) REFERENCES payment_accounts(family_id, id),         -- Sprint 4 (B0)
+  FOREIGN KEY (family_id, recorded_by) REFERENCES family_members(family_id, id),                 -- Sprint 4 (B0)
+  FOREIGN KEY (family_id, reversed_by) REFERENCES family_members(family_id, id),                 -- Sprint 4 (B0)
+  FOREIGN KEY (family_id, reversal_transaction_id) REFERENCES ledger_transactions(family_id, id) -- Sprint 4 (B0)
 );
 ```
+
+*Sprint 4 (`B0` — `S4-P0-15` = B)*: the six marked columns and four FKs live **in the original** `20260616000010_create_debt_loan_payments.sql` (and `20260616000027_idx_loan_payments.sql` indexes `(family_id, loan_id, paid_at, id)` for tenant-qualified keyset pagination), keeping the base table schema at 18 tables plus two async reconciliation-sweep indexes added in `B9` (`20261209000001`–`20261209000002`, total **44** migrations / **26** async indexes). `NOT NULL` works because the table is created fresh on a reset/empty cluster ([`aws-deployment-and-teardown.md` §4.4](../deployment/aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-23-environment-to-sprint-4)).
+
+*Implementation decisions (2026-12-09, `IMP-0`)*: `purpose`, `prev_payment_due_day` and the ledger sync bookkeeping (`ledger_attempts`, `last_republished_at`, `ledger_failed_at`) were also added **in place** to the same migration (dev schema re-created; still **44** migrations / **26** async indexes). The bookkeeping is persistence-only: the reconciliation sweep increments `ledger_attempts` and stamps `last_republished_at` on each republish, sets `ledger_failed_at` instead after `8` attempts, and a successful link (`linked_transaction_id` or `reversal_transaction_id`) resets all three (`LN-51`). `ledger_status` on the API is `"failed"` if `ledger_failed_at` is set, else `"ledgerized"` if `linked_transaction_id` is set, else `"pending"`.
 
 #### `debt_repayment_plans`
 ```sql
 CREATE TABLE debt_repayment_plans (
-  id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                    UUID PRIMARY KEY,  -- CHECK debt_repayment_plans_id_uuid_v7
   family_id             UUID          NOT NULL REFERENCES family_families(id),
   strategy              VARCHAR(20)   NOT NULL CHECK (strategy IN ('avalanche','snowball')),
   extra_budget_value    NUMERIC(19,4) NOT NULL,
@@ -231,6 +256,8 @@ CREATE TABLE debt_repayment_plans (
 );
 ```
 
+*Unused in Sprint 4*: repayment plans are computed on demand by `POST /loans/repayment-plan/generate` and not stored (`S4-P0-13` B). Stored plans (`portfolio_hash`, `plan_currency`, `is_stale`) are Sprint 5.
+
 ---
 
 ### 1.5 Recurring Payments Context
@@ -238,7 +265,7 @@ CREATE TABLE debt_repayment_plans (
 #### `recurring_payments`
 ```sql
 CREATE TABLE recurring_payments (
-  id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                   UUID PRIMARY KEY,  -- CHECK recurring_payments_id_uuid_v4
   family_id            UUID          NOT NULL REFERENCES family_families(id),
   name                 VARCHAR(200)  NOT NULL,
   kind                 VARCHAR(20)   NOT NULL CHECK (kind IN ('utility','subscription','insurance','rent','other')),
@@ -264,7 +291,7 @@ CREATE TABLE recurring_payments (
 #### `recurring_payment_records`
 ```sql
 CREATE TABLE recurring_payment_records (
-  id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                      UUID PRIMARY KEY,  -- CHECK recurring_payment_records_id_uuid_v7
   recurring_payment_id    UUID          NOT NULL,
   family_id               UUID          NOT NULL REFERENCES family_families(id),
   actual_amount_value     NUMERIC(19,4) NOT NULL,
@@ -286,7 +313,7 @@ CREATE TABLE recurring_payment_records (
 #### `budget_monthly_budgets`
 ```sql
 CREATE TABLE budget_monthly_budgets (
-  id                          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                          UUID PRIMARY KEY,  -- CHECK budget_monthly_budgets_id_uuid_v4
   family_id                   UUID          NOT NULL REFERENCES family_families(id),
   year_month                  CHAR(7)       NOT NULL,  -- 'YYYY-MM'
   total_income_expected_value NUMERIC(19,4) NOT NULL,
@@ -304,7 +331,7 @@ CREATE TABLE budget_monthly_budgets (
 #### `budget_envelopes`
 ```sql
 CREATE TABLE budget_envelopes (
-  id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                  UUID PRIMARY KEY,  -- CHECK budget_envelopes_id_uuid_v4
   family_id           UUID          NOT NULL REFERENCES family_families(id),
   budget_id           UUID          NOT NULL,
   category_id         UUID          NOT NULL REFERENCES ledger_categories(id),
@@ -320,7 +347,7 @@ CREATE TABLE budget_envelopes (
 #### `planning_savings_goals`
 ```sql
 CREATE TABLE planning_savings_goals (
-  id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                  UUID PRIMARY KEY,  -- CHECK planning_savings_goals_id_uuid_v4
   family_id           UUID          NOT NULL REFERENCES family_families(id),
   name                VARCHAR(200)  NOT NULL,
   target_amount_value NUMERIC(19,4) NOT NULL,
@@ -340,7 +367,7 @@ CREATE TABLE planning_savings_goals (
 #### `goal_contributions`
 ```sql
 CREATE TABLE goal_contributions (
-  id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id                    UUID PRIMARY KEY,  -- CHECK goal_contributions_id_uuid_v7
   goal_id               UUID          NOT NULL,
   family_id             UUID          NOT NULL REFERENCES family_families(id),
   amount_value          NUMERIC(19,4) NOT NULL,
@@ -362,7 +389,7 @@ CREATE TABLE goal_contributions (
 #### `exchange_rates`
 ```sql
 CREATE TABLE exchange_rates (
-  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id             UUID PRIMARY KEY,  -- CHECK exchange_rates_id_uuid_v7
   base_currency  CHAR(3)       NOT NULL,
   quote_currency CHAR(3)       NOT NULL,
   rate           NUMERIC(18,8) NOT NULL,
@@ -373,7 +400,7 @@ CREATE TABLE exchange_rates (
 
 ---
 
-## 2. Asynchronous Indexes (22 Indexes)
+## 2. Asynchronous Indexes (26 Indexes)
 
 Indexes are created asynchronously via `CREATE INDEX ASYNC` to respect Aurora DSQL rules (explicit `ASC`/`DESC` sort modifiers are omitted because Aurora DSQL index definitions do not support them; the planner uses backward index scans for `ORDER BY ... DESC`):
 
@@ -397,14 +424,15 @@ CREATE INDEX ASYNC idx_tx_account_dst ON ledger_transactions (destination_accoun
 CREATE INDEX ASYNC idx_tx_amendment_of ON ledger_transactions (family_id, amendment_of_id); -- added in Sprint 3 Slice B0
 CREATE INDEX ASYNC idx_tx_account_src_created ON ledger_transactions (family_id, source_account_id, created_at); -- ADR-0006 watermark reads/sweep
 CREATE INDEX ASYNC idx_tx_account_dst_created ON ledger_transactions (family_id, destination_account_id, created_at); -- ADR-0006 watermark reads/sweep
--- Optional if PG16 EXPLAIN shows term (c) needs dedicated deleted_at indexes:
--- CREATE INDEX ASYNC idx_tx_account_src_deleted ON ledger_transactions (family_id, source_account_id, deleted_at);
--- CREATE INDEX ASYNC idx_tx_account_dst_deleted ON ledger_transactions (family_id, destination_account_id, deleted_at);
+CREATE INDEX ASYNC idx_tx_account_src_deleted ON ledger_transactions (family_id, source_account_id, deleted_at); -- ADR-0006 soft-delete delta reads
+CREATE INDEX ASYNC idx_tx_account_dst_deleted ON ledger_transactions (family_id, destination_account_id, deleted_at); -- ADR-0006 soft-delete delta reads
 
 -- 5. Debt Loans & Payments
 CREATE INDEX ASYNC idx_loan_kinds_family ON debt_loan_kinds (family_id);
 CREATE INDEX ASYNC idx_loans_family ON debt_loans (family_id, status);
-CREATE INDEX ASYNC idx_loan_payments ON debt_loan_payments (loan_id, paid_at);
+CREATE INDEX ASYNC idx_loan_payments ON debt_loan_payments (family_id, loan_id, paid_at, id); -- Sprint 4 B0 tenant-qualified keyset index
+CREATE INDEX ASYNC idx_loan_payments_pending_ledger ON debt_loan_payments (linked_transaction_id, ledger_failed_at, last_republished_at, created_at, id); -- Sprint 4 debt_events pending ledgerization sweep (LN-51 order)
+CREATE INDEX ASYNC idx_loan_payments_pending_reversal ON debt_loan_payments (reversal_transaction_id, ledger_failed_at, last_republished_at, created_at, id); -- Sprint 4 debt_events pending reversal sweep (LN-51 order)
 
 -- 6. Recurring Payments
 CREATE INDEX ASYNC idx_recurring_family ON recurring_payments (family_id, is_active);
