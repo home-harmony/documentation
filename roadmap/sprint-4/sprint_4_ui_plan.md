@@ -1,4 +1,6 @@
-# Sprint 4 — Phase 2 UI Plan (`frontend-web/features/debt/`)
+# Sprint 4 — Phase 2 UI Plan (`frontend-web/features/debt-planner/`)
+
+> **Folder name**: ADR-0022, `.ai/rules/frontend-angular.md` §1 and the ESLint boundary config name the slice `features/debt-planner/`; the sprint plan's `features/debt/` is shorthand for it.
 
 - **Status**: ✅ Decided (2026-12-10) — refines [`sprint_4_plan.md`](./sprint_4_plan.md) §6 (U0–U4). The human approved every recommended option in §3 (`UI-1`…`UI-5`) on 2026-12-10.
 - **Starts from**: Gate 2 met (2026-12-10); `frontend-web` `feature/sprint-4` at `ac7a5f2` (ADR-0024 refactor merged, Angular 22.3.3).
@@ -25,14 +27,14 @@ Every screen and dialog passes the **UI mock approval gate** first (§4). Each s
 
 ### U0 — Foundation (1 d)
 
-- Lazy `/workspace/loans` child route (`features/debt/debt.routes.ts`); `AppShell` placeholder (`showDebtPlaceholder`) becomes a live nav link gated by `canViewLoans`.
+- Lazy `/workspace/loans` child route (`features/debt-planner/debt-planner.routes.ts`); `AppShell` placeholder (`showDebtPlaceholder`) becomes a live nav link gated by `canViewLoans`.
 - `WorkspaceStore`: `canManageLoans` (Owner/Member). Payments are gated per payer account (see U2), not by a store flag.
-- `shared/models/financial.ts`: `NonNegativeMoneyDto`; `features/debt/models/`: `LoanKindResponse`, `LoanResponse` (incl. `payment_due_day`, `balance_source`), `LoanPaymentResponse` (incl. `purpose`, `ledger_status` with `failed`), `RepaymentPlanResponse`, request types.
-- `features/debt/services/debt-api.ts`: request builders for `GET /loan-kinds`, `/loans`, `/loans/{id}`, `/loans/{id}/payments`; `async` writes for the 9 mutations and `generatePlan`.
+- `shared/models/financial.ts`: `NonNegativeMoneyDto`; `features/debt-planner/models/`: `LoanKindResponse`, `LoanResponse` (incl. `payment_due_day`, `balance_source`), `LoanPaymentResponse` (incl. `purpose`, `ledger_status` with `failed`), `RepaymentPlanResponse`, request types.
+- `features/debt-planner/services/debt-api.ts`: request builders for `GET /loan-kinds`, `/loans`, `/loans/{id}`, `/loans/{id}/payments`; `async` writes for the 9 mutations and `generatePlan`.
 - i18n EN/RU: the **22 codes not yet localized** — `INVALID_LOAN_KIND_ID`, `INVALID_LOAN_ID`, `INVALID_LOAN_PAYMENT_ID`, `LOAN_KIND_NOT_FOUND`, `LOAN_NOT_FOUND`, `LOAN_PAYMENT_NOT_FOUND`, `LOAN_NOT_ACTIVE`, `INVALID_STATUS_TRANSITION`, `CANNOT_MODIFY_SYSTEM_LOAN_KIND`, `PAYMENT_NOT_LATEST`, `PAYMENT_ALREADY_REVERSED`, `LOAN_DELETED`, `LOAN_KIND_DELETED`, `NEGATIVE_AMOUNT`, `LOAN_OVERPAYMENT`, `INVALID_PAYMENT_DUE_DAY`, `INVALID_PAYMENT_DATE`, `EXCHANGE_RATE_UNAVAILABLE`, `INVALID_LOAN_NAME`, `INVALID_LENDER_NAME`, `INVALID_LOAN_KIND_NAME`, `INVALID_INTEREST_RATE` — plus the 11 system loan-kind names by `code`.
 - Shared `PercentDisplay` (formats the `annual_interest_rate_percent` string; no JS math).
-- Ledger feed (`U0-A`): `loan_payment` rows get a "Loan payment" badge linking to `/workspace/loans` when `canViewLoans()`, plain badge otherwise; no import of `features/debt`.
-- **Tests**: RBAC selectors for 4 roles + Guest with `view_loans` vs `view_all_transactions` only; ESLint boundary (`features/debt` ↛ `features/accounts|ledger`); EN/RU parity.
+- Ledger feed (`U0-A`): `loan_payment` rows get a "Loan payment" badge linking to `/workspace/loans` when `canViewLoans()`, plain badge otherwise; no import of `features/debt-planner`.
+- **Tests**: RBAC selectors for 4 roles + Guest with `view_loans` vs `view_all_transactions` only; ESLint boundary (`features/debt-planner` ↛ `features/accounts|ledger`); EN/RU parity.
 
 ### U1 — Portfolio, loan dialogs, loan kinds (1.5 d)
 
