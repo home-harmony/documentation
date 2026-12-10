@@ -286,18 +286,25 @@ Event-driven delivery of payment reminders, budget alerts, and overdue notices v
 ## 9. Currency & Exchange Rates Context
 
 ### Responsibility
-Fetches and stores live exchange rates for multi-currency balance display and True Disposable Surplus calculation.
+Fetches and stores official daily exchange rates and answers "the rate for this pair on this day" for multi-currency balance display, repayment plans and True Disposable Surplus calculation. Module `domain::fx` (imports `shared_kernel` only, ADR-0023 amendment 2026-12-10); spec [`exchange-rates.md`](../../backend/specs/domain/exchange-rates.md) `FX-01..07`.
 
 ### Entities
-- **ExchangeRate** (no lifecycle, latest-only record):
-  - `base_currency: CurrencyCode`   (home currency, e.g. MDL)
+- **ExchangeRate** (no lifecycle, insert-only, one per `(provider, base_currency, quote_currency, rate_date)`):
+  - `provider: RateProvider`         (`Bnm` / `Ecb`)
+  - `base_currency: CurrencyCode`   (e.g. MDL)
   - `quote_currency: CurrencyCode`  (foreign currency)
-  - `rate: Decimal`                  (1 quote = rate base)
-  - `fetched_at: DateTime<Utc>`
+  - `rate: Decimal`                  (1 quote = rate base; `> 0`, ≤ 8 dp)
+  - `rate_date: NaiveDate`           (official date; `fetched_at` is stored but never used for selection)
+- **Rate lookup** `lookup_rate(rows, base, quote, on_date) -> Option<LookedUpRate { rate, rate_date, provider, is_derived }>`: direct → inverse → cross via MDL (`FX-04`).
+
+### Ports
+- `fx::ExchangeRateRepository` — `store_all` (insert-only, returns the inserted count) and `find_candidates(base, quote, on_date)` (rows the lookup needs).
+- `ledger::ExchangeRateReader::find_rate(base, quote, on_date) -> Option<DatedRate { rate, rate_date }>` — the lookup result as the Ledger and Debt Planner consume it. Both are implemented by `infrastructure::repositories::DsqlExchangeRateRepository`.
 
 ### Infrastructure Service
-- `exchange_rate_fetcher` Lambda — runs daily via EventBridge Scheduler
-- Provider: pluggable via `ExchangeRateProvider` trait (ADR-0016)
-  - Default: BNM (National Bank of Moldova) — CSV format, daily official rates
-  - Alternative: ECB Frankfurter — JSON format
-- Emits: `ExchangeRatesRefreshed` domain event
+- `exchange_rate_fetcher` Lambda — runs daily via EventBridge Scheduler (`cron(30 16 * * ? *)` UTC), DLQ + alarms
+- Providers: `ExchangeRateProvider` trait in `infrastructure::exchange_rates` (ADR-0016); **both** run on every fetch, each for its own pairs:
+  - `BnmProvider` (National Bank of Moldova) — CSV, `base = MDL`
+  - `FrankfurterProvider` (ECB) — JSON, `quote = EUR`
+- A failed provider emits the `FailedRateFetches` metric and fails the run; the other provider's rows are kept. No domain event is emitted (readers query by date).
+- Read API: `GET /exchange-rates` in `ledger_service` (`FX-07`).

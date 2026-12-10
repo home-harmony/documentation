@@ -48,7 +48,8 @@ This document defines the official domain vocabulary, business rules, and calcul
 | **PortfolioHash** | Debt Planner | SHA-256 fingerprint of a plan's non-derived inputs: strategy, extra budget, plan currency, and each non-deleted loan's currency, stored balance (unlinked loans only), rate, `DebtServiceCost` and status (`LN-53`). |
 | **Stale plan** | Debt Planner | A stored plan whose PortfolioHash differs from the current portfolio's (`is_stale`, `LN-54`): the family's loans changed in a way the plan did not see. A linked card's spending, an FX rate change or a rename never makes a plan stale. |
 | **GoalContribution** | Future Planning | A child entity recording a single savings deposit toward a `SavingsGoal`. The goal's `current_saved` is computed as the sum of all its contributions. |
-| **ExchangeRate** | Infrastructure | A live rate record: `1 quote_currency = rate HomeDisplayCurrency`. Fetched daily from a pluggable provider (BNM by default). Every fetch is kept as history (`UNIQUE (base_currency, quote_currency, fetched_at)`); conversions use the latest `fetched_at` per pair. |
+| **ExchangeRate** | FX (`domain::fx`) | An official daily rate `1 quote_currency = rate base_currency` on a `rate_date`, from a `RateProvider` (`bnm`: MDL rates from the National Bank of Moldova; `ecb`: EUR rates via Frankfurter). `rate > 0`, at most 8 decimal places (`FX-01`). Stored once per `(provider, base_currency, quote_currency, rate_date)`, insert-only (`FX-05`); fetched daily by `exchange_rate_fetcher` (`FX-06`). |
+| **Rate lookup** | FX (`domain::fx::lookup_rate`) | The rate for `(base, quote, on_date)` (`FX-04`): the stored row with the latest `rate_date <= on_date` (`bnm` before `ecb` on the same date); else the inverse row as `1 / rate`; else a cross rate through MDL from `bnm` rows (`rate(MDL←quote) / rate(MDL←base)`, dated by the older leg). Derived rates are rounded half-even to 8 dp and flagged `is_derived`. Pair label in errors: `"{quote}/{base}"`. Read by `GET /exchange-rates`, plan generation (today UTC, `LN-45`) and the FX spread (`LD-10`). |
 
 ---
 
@@ -56,7 +57,7 @@ This document defines the official domain vocabulary, business rules, and calcul
 
 ### 2.1 True Disposable Surplus Formula
 
-All monetary amounts are normalized to `HomeDisplayCurrency` using latest live `ExchangeRate` values prior to evaluation:
+All monetary amounts are normalized to `HomeDisplayCurrency` using the `ExchangeRate` from the rate lookup for the evaluation day prior to evaluation:
 
 ```
 True Disposable Surplus =
@@ -97,6 +98,6 @@ $$\text{New Extra Budget for } L_2 = \text{Previous Extra Budget} + \text{Freed 
 6. **Ledger Immutability Invariant**: No `UPDATE` or hard-`DELETE` of financial fields on `ledger_transactions`. Corrections use `TransactionAmendment` (`Reversal` + new corrected entry with `original.deleted_at = NULL`); `deleted_at` is set only by explicit transaction soft-deletion, at most once.
 7. **Budget Approval Invariant**: `BudgetEnvelope` limits are read-only once `MonthlyBudget.status == 'active'`. Only `Role::Owner` can approve a draft budget.
 8. **Soft-Delete Invariant**: Entity state changes must never physically erase business records (`deleted_at TIMESTAMPTZ NULL`).
-9. **Exchange Rate Staleness Rule**: All currency conversions must use the latest `ExchangeRate`. Rates older than 48 hours must trigger a UI warning banner.
+9. **Exchange Rate Staleness Rule**: All currency conversions use the rate lookup (`FX-04`) for the day of the conversion, i.e. the latest official `rate_date` on or before it. Responses carry the `rate_date` used (`GET /exchange-rates`, repayment plans), so the UI can show a warning banner when it is more than 48 hours old.
 10. **Permission Scope Invariant**: `GuestPermission` flags are only configurable for `Role::Guest` members. `Owner`, `Member`, and `Child` roles have fixed, non-configurable `FamilyMemberCapability` sets (enforced once when constructing `FamilyActor`).
 11. **Watermarked Snapshot Invariant (SNAP-W)**: Every `AccountBalanceSnapshot` equals `opening_balance + Σ legs of rows dated through its month-end that are visible at its `as_of``. `current_balance = snapshot + rows after month-end + backdated rows created after `as_of` − folded-in rows deleted after `as_of`` (ADR-0006).

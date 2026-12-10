@@ -267,7 +267,7 @@ CREATE TABLE debt_repayment_plans (
 );
 ```
 
-*Unused in Sprint 4*: repayment plans were computed on demand by `POST /loans/repayment-plan/generate` and not stored (`S4-P0-13` B). Sprint 5 B2 stores one row per call (`LN-52`); `is_stale` is computed on read by comparing `portfolio_hash` with the current portfolio (`LN-53`), so it is not a column. `projection` holds the whole serialized `PlanResult` (summary, baseline, per-loan summaries, monthly projections, excluded loans); the migration's inline comment (`Vec<MonthlyProjection>`) predates B2 and is left as is, because editing an applied migration changes its checksum. `estimated_payoff_date` is the last day of the strategy's payoff month (`NULL` past the 600-month horizon) and `interest_saved_value` copies `interest_saved`.
+*Unused in Sprint 4*: repayment plans were computed on demand by `POST /loans/repayment-plan/generate` and not stored (`S4-P0-13` B). Sprint 5 B2 stores one row per call (`LN-52`); `is_stale` is computed on read by comparing `portfolio_hash` with the current portfolio (`LN-53`), so it is not a column. `projection` holds the whole serialized `PlanResult` (summary, baseline, per-loan summaries, monthly projections, excluded loans, and since B3 the `exchange_rates` used with their `rate_date`; older rows without that key read as an empty list); the migration's inline comment (`Vec<MonthlyProjection>`) predates B2 and is left as is, because editing an applied migration changes its checksum. `estimated_payoff_date` is the last day of the strategy's payoff month (`NULL` past the 600-month horizon) and `interest_saved_value` copies `interest_saved`.
 
 ---
 
@@ -412,7 +412,7 @@ CREATE TABLE exchange_rates (
 );
 ```
 
-*Sprint 5 (`B0`, ADR-0016 amendment 2026-12-10)*: `provider` and `rate_date` were added in place and the unique key moved from `fetched_at` to `(provider, base_currency, quote_currency, rate_date)`, so the fetcher inserts with `ON CONFLICT DO NOTHING`. The lookup (direct → inverse → cross via MDL, `FX-04`) arrives in B3; until then `DsqlExchangeRateReader` reads the direct pair ordered by `rate_date`, BNM first.
+*Sprint 5 (`B0`, ADR-0016 amendment 2026-12-10)*: `provider` and `rate_date` were added in place and the unique key moved from `fetched_at` to `(provider, base_currency, quote_currency, rate_date)`, so the fetcher inserts with `ON CONFLICT DO NOTHING`. *Sprint 5 B3*: `DsqlExchangeRateRepository` writes in batches of ≤ 500 rows (`store_all`, `FX-05`) and reads, in one `BEGIN READ ONLY` transaction, the latest row per provider with `rate_date <= on_date` for the direct pair, the inverse pair and the two MDL legs; `domain::fx::lookup_rate` picks from those (direct → inverse → cross via MDL, `FX-04`). `familyledger_app` needs `SELECT, INSERT` on this table (no `UPDATE`).
 
 ---
 

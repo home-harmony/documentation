@@ -266,6 +266,7 @@ When pulling changes onto a workstation or CI runner that has **Docker**, **AWS 
    cargo lambda build --release --arm64 --package ledger_service        # outputs ledger_service + ledger_events
    cargo lambda build --release --arm64 --package debt_planner_service  # outputs debt_planner_service + debt_events
    cargo lambda build --release --arm64 --package snapshot_worker
+   cargo lambda build --release --arm64 --package exchange_rate_fetcher
    ```
 6. **Step F — Angular Web SPA Lint, Tests & Production Build (`frontend-web/`)**:
    ```bash
@@ -522,13 +523,10 @@ AWS IAM GRANT familyledger_app TO '<SERVICE_ROLE_ARN>';
 ```sql
 -- Aurora DSQL grants USAGE on `public` by default and rejects explicit `GRANT USAGE ON SCHEMA public` ("feature not supported on system entity").
 
--- Read-only reference / system tables (no write access to _sqlx_migrations)
-GRANT SELECT ON TABLE
-  exchange_rates
-TO familyledger_app;
-
 -- Append-only tables (SELECT + INSERT only; no UPDATE/DELETE)
+-- exchange_rates: written insert-only by exchange_rate_fetcher (ON CONFLICT DO NOTHING, Sprint 5 B3)
 GRANT SELECT, INSERT ON TABLE
+  exchange_rates,
   debt_repayment_plans,
   recurring_payment_records,
   goal_contributions
@@ -577,7 +575,7 @@ unset PGPASSWORD   # Bash / Zsh
 
 ### Step 6: Build Service Lambdas (ARM64) & Deploy the Services Stack (`familyledger-services-{env}`)
 
-Compiles every microservice crate configured in `services-template.yaml` and deploys `FamilyLedgerApi` + service functions importing `core` and `data` stack exports. The same stack also creates `snapshot_worker`, `ledger_events`, and `debt_events` with their SQS queues, DLQs, EventBridge rules, Scheduler schedules (`snapshot-sweep`, `snapshot-month-close`, `debt-sweep`), and alarms (see [§4.7](#47-snapshot-worker-operations-snapshot_worker) and [§4.8](#48-debt-choreography-dlqs--reconciliation-sweep-operations-ledger_events--debt_events)). Run [Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-role-familyledger_app) first: workers write `account_balance_snapshots`, `ledger_transactions`, and `debt_loan_payments` as `familyledger_app` and need the table grants.
+Compiles every microservice crate configured in `services-template.yaml` and deploys `FamilyLedgerApi` + service functions importing `core` and `data` stack exports. The same stack also creates `snapshot_worker`, `ledger_events`, `debt_events` and `exchange_rate_fetcher` with their SQS queues, DLQs, EventBridge rules, Scheduler schedules (`snapshot-sweep`, `snapshot-month-close`, `debt-sweep`, `exchange-rate-fetch`), and alarms (see [§4.7](#47-snapshot-worker-operations-snapshot_worker), [§4.8](#48-debt-choreography-dlqs--reconciliation-sweep-operations-ledger_events--debt_events) and [§4.9](#49-exchange-rate-fetcher-operations-exchange_rate_fetcher)). Run [Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-role-familyledger_app) first: workers write `account_balance_snapshots`, `ledger_transactions`, `debt_loan_payments` and `exchange_rates` as `familyledger_app` and need the table grants.
 
 ```powershell
 Set-Location $BACKEND_DIR
@@ -586,7 +584,8 @@ cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
 cargo lambda build --release --arm64 --package debt_planner_service
 cargo lambda build --release --arm64 --package snapshot_worker
-# (Future Sprints 5-7: build additional lambda packages before deploying services-template.yaml)
+cargo lambda build --release --arm64 --package exchange_rate_fetcher
+# (Future Sprints 6-7: build additional lambda packages before deploying services-template.yaml)
 
 Set-Location $SAM_DIR
 sam validate -t services-template.yaml --lint
@@ -609,6 +608,7 @@ cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
 cargo lambda build --release --arm64 --package debt_planner_service
 cargo lambda build --release --arm64 --package snapshot_worker
+cargo lambda build --release --arm64 --package exchange_rate_fetcher
 
 cd "$SAM_DIR"
 sam validate -t services-template.yaml --lint
@@ -826,6 +826,7 @@ cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
 cargo lambda build --release --arm64 --package debt_planner_service
 cargo lambda build --release --arm64 --package snapshot_worker
+cargo lambda build --release --arm64 --package exchange_rate_fetcher
 
 # 3. Validate & deploy services stack
 Set-Location $SAM_DIR
@@ -847,6 +848,7 @@ cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
 cargo lambda build --release --arm64 --package debt_planner_service
 cargo lambda build --release --arm64 --package snapshot_worker
+cargo lambda build --release --arm64 --package exchange_rate_fetcher
 
 cd "$SAM_DIR"
 sam validate -t services-template.yaml --lint
@@ -920,6 +922,8 @@ Sprint 5 B0 (2026-12-10, `IMP-0`) changed existing migrations **in place** befor
 > **Drain the event queues first.** Messages already queued in `ledger-events` / `debt-events` (and their DLQs) carry the old `paid_at` field and fail to parse after the deploy. Before recreating, check that the queues and DLQs are empty (`ApproximateNumberOfMessages` = 0, see §4.8); purge any DLQ messages you do not need, because their rows disappear with the schema anyway.
 >
 > **Deploy backend and SPA together.** The API now answers `paid_date` / `opened_date` / `has_negative_amortization` and rejects unknown request fields with `400 INVALID_JSON`; a Sprint 4 SPA build breaks against it.
+>
+> **Grant `INSERT` on `exchange_rates` (Sprint 5 B3).** The new `exchange_rate_fetcher` stores rates as `familyledger_app`; Sprint 4 grants gave that table `SELECT` only. As `admin`, before deploying `services`: `GRANT INSERT ON TABLE exchange_rates TO familyledger_app;` (Step 5 already includes it for new environments). Build the extra package with `cargo lambda build --release --arm64 --package exchange_rate_fetcher`; see §4.9.
 
 ### 4.5 Clean 3-Stack Recreation (Preserving Existing Aurora DSQL Cluster)
 
@@ -933,7 +937,7 @@ sam delete --stack-name "familyledger-data-$ENV"     --region $REGION --no-promp
 # (Empty S3 SPA bucket if non-empty — see Section 5.2)
 sam delete --stack-name "familyledger-core-$ENV"     --region $REGION --no-prompts
 
-# 2. Rebuild all 9 ARM64 Lambdas (across 7 workspace packages)
+# 2. Rebuild all 10 ARM64 Lambdas (across 8 workspace packages)
 Set-Location $BACKEND_DIR
 cargo lambda build --release --arm64 --package cognito_pre_signup
 cargo lambda build --release --arm64 --package migrate_runner
@@ -942,6 +946,7 @@ cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
 cargo lambda build --release --arm64 --package debt_planner_service
 cargo lambda build --release --arm64 --package snapshot_worker
+cargo lambda build --release --arm64 --package exchange_rate_fetcher
 
 # 3. Redeploy in forward DAG order (core -> data -> migrate -> services)
 Set-Location $SAM_DIR
@@ -960,9 +965,9 @@ sam delete --stack-name "familyledger-data-$ENV"     --region "$REGION" --no-pro
 # (Empty the S3 SPA bucket first if non-empty — see §5.2)
 sam delete --stack-name "familyledger-core-$ENV"     --region "$REGION" --no-prompts
 
-# 2. Rebuild all 9 ARM64 Lambdas (across 7 workspace packages)
+# 2. Rebuild all 10 ARM64 Lambdas (across 8 workspace packages)
 cd "$BACKEND_DIR"
-for pkg in cognito_pre_signup migrate_runner family_service accounts_service ledger_service debt_planner_service snapshot_worker; do
+for pkg in cognito_pre_signup migrate_runner family_service accounts_service ledger_service debt_planner_service snapshot_worker exchange_rate_fetcher; do
   cargo lambda build --release --arm64 --package "$pkg"
 done
 
@@ -1142,6 +1147,33 @@ aws sqs start-message-move-task --source-arn "$DLQ_ARN" --region "$REGION"
 ```
 
 </details>
+
+### 4.9 Exchange-Rate Fetcher Operations (`exchange_rate_fetcher`)
+
+`familyledger-exchange-rate-fetcher-{env}` stores official daily rates in `exchange_rates` (ADR-0016 amendment 2026-12-10, `FX-01..07`). The schedule `familyledger-exchange-rate-fetch-{env}` runs it at `cron(30 16 * * ? *)` UTC, after the ECB publication. Each run:
+
+| Provider | Request | Stored rows |
+| :--- | :--- | :--- |
+| `bnm` | `{EXCHANGE_RATE_BNM_BASE_URL or https://www.bnm.md}/en/export-official-exchange-rates?date=DD.MM.YYYY` (CSV) | `base = MDL`, one per listed currency, `rate = Rate / Nominal`, `rate_date` = the requested day |
+| `ecb` | `{EXCHANGE_RATE_FRANKFURTER_BASE_URL or https://api.frankfurter.app}/YYYY-MM-DD?from=EUR` (JSON) | `quote = EUR`, one per currency, `rate_date` = the date in the body (ECB has no weekend/holiday rates) |
+
+Storage is insert-only on `(provider, base_currency, quote_currency, rate_date)`: rerunning a day stores nothing new and never changes a stored rate. Readers (`GET /exchange-rates`, plan generation, FX spread) take the latest `rate_date` on or before the wanted day, `bnm` before `ecb`, then the inverse, then a cross rate via MDL (`FX-04`); a missed day therefore only makes rates one day older. There is no back-fill.
+
+**Failures.** The providers run independently; if one fails (HTTP, parse, or store error) the other's rows are still stored, the EMF metric `FamilyLedger/ExchangeRates` `FailedRateFetches` (dimensions `Environment`, `Provider`) is emitted, and the invocation returns an error. Lambda retries the async invocation twice; after that, the event goes to `familyledger-exchange-rate-fetch-dlq-{env}` (also the Scheduler's DLQ for undeliverable schedules). Alarms: `familyledger-exchange-rate-failed-fetches-bnm-{env}`, `…-ecb-{env}` (`>= 1` per hour) and `familyledger-exchange-rate-fetch-dlq-{env}` (DLQ not empty). A BNM format change shows up as a `bnm … could not be parsed` log line; nothing from that file is stored.
+
+```bash
+# Run today's fetch now (idempotent)
+aws lambda invoke --function-name "familyledger-exchange-rate-fetcher-$ENV" --region "$REGION" \
+  --cli-binary-format raw-in-base64-out --payload '{"job":"daily_fetch"}' target/fx-fetch.json
+cat target/fx-fetch.json; rm -f target/fx-fetch.json   # {"bnm_inserted":N,"ecb_inserted":M}
+
+# Inspect, then purge the DLQ once the cause is fixed and a manual run succeeded
+DLQ_URL="$(aws sqs get-queue-url --queue-name "familyledger-exchange-rate-fetch-dlq-$ENV" --query QueueUrl --output text --region "$REGION")"
+aws sqs get-queue-attributes --queue-url "$DLQ_URL" --attribute-names ApproximateNumberOfMessages --region "$REGION"
+aws sqs purge-queue --queue-url "$DLQ_URL" --region "$REGION"
+```
+
+The fetcher always fetches *today*; a manual run cannot fill a past day. Redriving the DLQ is not useful for the same reason: purge it after a successful manual run.
 
 ---
 
