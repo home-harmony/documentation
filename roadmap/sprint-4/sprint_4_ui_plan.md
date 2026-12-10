@@ -65,6 +65,37 @@ Every screen and dialog passes the **UI mock approval gate** first (§4). Each s
 
 Production budgets, CSP check (no inline scripts/styles beyond the policy), basic a11y (labels, focus trap in dialogs, keyboard on tables), 2-axis code review, debt-chunk size recorded (**UI-3**).
 
+**Result (2026-12-10):**
+
+- **Budgets.** `angular.json` keeps the `initial` budget (500 kB warning / 1 MB error) and adds a `bundle` budget per debt chunk: 60 kB warning / 100 kB error, raw size. Angular measures raw bytes, and 100 kB raw is about 25 kB gzip at the ratio these chunks show, so the error stays under the UI-3 target.
+- **Debt chunk sizes (UI-3, target ≤ 30 KB gzip each):**
+
+  | Chunk | Raw | Gzip |
+  | :--- | ---: | ---: |
+  | `loans-portfolio` | 25.66 kB | 6.71 kB |
+  | `loan-detail` (incl. both payment dialogs) | 41.70 kB | 9.68 kB |
+  | `repayment-planner` | 22.45 kB | 6.29 kB |
+  | Initial total (all features) | 463.87 kB | 112.32 kB |
+
+- **CSP.** No inline scripts and no `style=` attributes in `features/debt-planner`; no external hosts. The only style binding is the existing `[style.max-width]` in `dialog-shell`, which `style-src 'unsafe-inline'` allows.
+- **Money.** No float arithmetic on money or rates in `features/debt-planner`: sums and differences use `bigint` units (`addDecimals`, `isDecimalGreater`); `Number()` parses only day and month integers.
+- **Accessibility.**
+  - `dialog-shell` now traps focus (`cdkTrapFocus` with auto-capture). Focus moves into the dialog when it opens and returns to the opener when it closes, so every dialog in the app gets this.
+  - The scrollable debt tables (payment history, and the planner's summary, payoff and month tables) are focusable regions labelled by their headings, so they scroll from the keyboard.
+  - Planner year rows open and close with a `<button>` that carries `aria-expanded`.
+  - The purpose and strategy radios are one tab stop each and move with the arrow keys.
+  - Every input has a `<label>`; the Reverse button names the payment it reverses.
+- **Error codes.** The existing parity spec covers all 88 `API_ERROR_CODES` in EN and RU, the Sprint 4 debt codes included.
+- **Two-axis review** (standards and spec) of U1–U3, done by an independent reviewer. Fixed:
+  - **Reversal on a deleted account.** Reverse was hidden when the payment's account had been deleted since, although api-design §2.5 authorizes it. Reversal now checks recording rights only; the payer picker still lists live accounts only.
+  - **UI-4 split.** The extra-payment split was read-only; UI-4 says both portions are editable. Principal now follows the amount until the user edits the split.
+  - **Date window with a reversed first page.** When every loaded payment is reversed, the `LN-50` lower bound now uses the newest loaded date, which is never earlier than the real bound.
+  - **Stale record dialog.** `LOAN_NOT_ACTIVE`, `LOAN_DELETED` and `ACCOUNT_DELETED` now block a retry and reload the page when the dialog closes.
+  - **Planner.** "Balance today" shows each loan's own currency, and a workspace switch during a calculation (even A → B → A) drops the answer.
+  - **Accessibility.** The status label in the loan dialog no longer points at a missing element, and the split-mismatch message is polite instead of an alert.
+- **Left open.** The record dialog's date window is computed when it opens, so a dialog left open past UTC midnight keeps the previous day's maximum; the server still checks the date.
+
+
 **Total ≈ 6 d** (5.5 d from §6 + 0.25 d B10 fields + 0.25 d reversal dialog).
 
 ## 3. Decisions (human, 2026-12-10)
@@ -106,4 +137,4 @@ Delete-loan uses the existing confirm pattern (`delete-account-dialog`) and need
 3. ~~Mocks M1–M3 → approval → U1.~~ Mocks approved and U1 implemented 2026-12-10.
 4. ~~Mocks M4–M6 → approval → U2.~~ Mocks approved and U2 implemented 2026-12-10.
 5. ~~Mock M7 → approval → U3.~~ Mock approved and U3 implemented 2026-12-10.
-6. U4, then Gate 3 (sprint plan §6).
+6. ~~U4~~ done 2026-12-10, then Gate 3 (sprint plan §6). Gate 3 evidence is in U4's result above: mocks approved, no float arithmetic on money, EN/RU parity, `pnpm lint`, `pnpm test` (213 tests) and `pnpm build` green with production budgets, review done. The gate itself waits for human sign-off.
