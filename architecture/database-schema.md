@@ -262,12 +262,12 @@ CREATE TABLE debt_repayment_plans (
   generated_at          TIMESTAMPTZ   NOT NULL DEFAULT now(),
   estimated_payoff_date DATE,                    -- Sprint 5 (B0): was estimated_payoff (ADR-0025 D3)
   interest_saved_value  NUMERIC(19,4),
-  projection            JSONB         NOT NULL,  -- JSON serialized Vec<MonthlyProjection>
+  projection            JSONB         NOT NULL,  -- JSON serialized PlanResult (whole engine output; Sprint 5 B2)
   UNIQUE (family_id, id)
 );
 ```
 
-*Unused in Sprint 4*: repayment plans were computed on demand by `POST /loans/repayment-plan/generate` and not stored (`S4-P0-13` B). Sprint 5 B2 stores one row per call (`LN-52`); `is_stale` is computed on read by comparing `portfolio_hash` with the current portfolio (`LN-53`), so it is not a column.
+*Unused in Sprint 4*: repayment plans were computed on demand by `POST /loans/repayment-plan/generate` and not stored (`S4-P0-13` B). Sprint 5 B2 stores one row per call (`LN-52`); `is_stale` is computed on read by comparing `portfolio_hash` with the current portfolio (`LN-53`), so it is not a column. `projection` holds the whole serialized `PlanResult` (summary, baseline, per-loan summaries, monthly projections, excluded loans); the migration's inline comment (`Vec<MonthlyProjection>`) predates B2 and is left as is, because editing an applied migration changes its checksum. `estimated_payoff_date` is the last day of the strategy's payoff month (`NULL` past the 600-month horizon) and `interest_saved_value` copies `interest_saved`.
 
 ---
 
