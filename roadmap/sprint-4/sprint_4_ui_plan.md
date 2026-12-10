@@ -2,7 +2,7 @@
 
 > **Folder name**: ADR-0022, `.ai/rules/frontend-angular.md` §1 and the ESLint boundary config name the slice `features/debt-planner/`; the sprint plan's `features/debt/` is shorthand for it.
 
-- **Status**: ✅ Decided (2026-12-10) — refines [`sprint_4_plan.md`](./sprint_4_plan.md) §6 (U0–U4). The human approved every recommended option in §3 (`UI-1`…`UI-5`) on 2026-12-10.
+- **Status**: ✅ Done (2026-12-10). U0–U4 shipped and Gate 3 signed off by the human. Decided 2026-12-10; refines [`sprint_4_plan.md`](./sprint_4_plan.md) §6 (U0–U4). The human approved every recommended option in §3 (`UI-1`…`UI-5`) on 2026-12-10.
 - **Starts from**: Gate 2 met (2026-12-10); `frontend-web` `feature/sprint-4` at `ac7a5f2` (ADR-0024 refactor merged, Angular 22.3.3).
 - **Contract**: [`api-design.md` §2.5](../../architecture/api-design.md#25-debt-planner--repayment-optimizer-debt_planner_service) is the wire truth; where §6 of the sprint plan differs, this file and the API doc win.
 
@@ -137,4 +137,4 @@ Delete-loan uses the existing confirm pattern (`delete-account-dialog`) and need
 3. ~~Mocks M1–M3 → approval → U1.~~ Mocks approved and U1 implemented 2026-12-10.
 4. ~~Mocks M4–M6 → approval → U2.~~ Mocks approved and U2 implemented 2026-12-10.
 5. ~~Mock M7 → approval → U3.~~ Mock approved and U3 implemented 2026-12-10.
-6. ~~U4~~ done 2026-12-10, then Gate 3 (sprint plan §6). Gate 3 evidence is in U4's result above: mocks approved, no float arithmetic on money, EN/RU parity, `pnpm lint`, `pnpm test` (213 tests) and `pnpm build` green with production budgets, review done. The gate itself waits for human sign-off.
+6. ~~U4~~ done 2026-12-10, then Gate 3 (sprint plan §6). Gate 3 evidence is in U4's result above: mocks approved, no float arithmetic on money, EN/RU parity, `pnpm lint`, `pnpm test` (213 tests) and `pnpm build` green with production budgets, review done. **Gate 3 signed off by the human 2026-12-10.**

@@ -442,4 +442,11 @@ Use `$CLOUDFRONT_URL` (or `http://localhost:4200`) with two browser profiles: **
 4. **Join round-trip (B):** open the link in a private window → redirected to sign in → returned to `/join?…` → enter a display name → submit → B lands in the joined workspace.
 5. **Members and governance:** as B, `/workspace/members` is read-only (no *Invite*, *Edit Role* or *Remove*). As A, the Owner row shows *Protected (Owner)*; change B's role (the table updates), then remove B. B reloading the workspace sees a clean `403 USER_NOT_IN_FAMILY` card with no raw backend text.
 6. **Accounts and ledger (A):** create an account, record an expense, amend it, delete the corrected entry, and confirm the balance matches the API checks in §2.
-7. **CloudFront and CSP:** reload directly on `/workspace/members` and `/join` → HTTP 200 (403/404 fall back to `/index.html`). DevTools Console shows **zero CSP violations** (`script-src 'self'`, `style-src 'self' 'unsafe-inline'`, `connect-src` limited to API Gateway and Cognito). The EN/RU toggle and all four themes in light and dark mode work.
+7. **Debt Planner (Sprint 4):**
+   - **A:** `/workspace/loans` → *Register loan* (MDL, due day blank), then open it from its card. The detail page shows the suggested next payment.
+   - **A:** *Record payment* → keep the installment split → *Continue* → *Record payment*. The row shows *Pending*, then *In ledger* after a reload. The same entry appears in `/workspace/transactions` with a "Loan payment" badge.
+   - **A:** *Reverse* on that row → the balance and next payment date go back. The row is struck through, marked "Reversed", and has no *Reverse* button.
+   - **A:** `/workspace/loans/plan` → extra `1000.00` → *Calculate*. Summary, payoff and month tables render, a year row opens to its months, and Avalanche / Snowball switches with the arrow keys.
+   - **B** (Guest with `view_loans` only, re-invite if B was removed in step 5): sees loans, detail and planner, but no *Register*, *Edit*, *Delete*, *Record payment* or *Reverse*.
+   - **Dialogs:** in every dialog, Tab stays inside it, and Escape closes it and returns focus to the button that opened it.
+8. **CloudFront and CSP:** reload directly on `/workspace/members`, `/workspace/loans/plan` and `/join` → HTTP 200 (403/404 fall back to `/index.html`). DevTools Console shows **zero CSP violations** (`script-src 'self'`, `style-src 'self' 'unsafe-inline'`, `connect-src` limited to API Gateway and Cognito). The EN/RU toggle and all four themes in light and dark mode work.

@@ -1,6 +1,7 @@
 # FamilyLedger — Sprint 4 Execution Plan (Debt Planner: Loans, Loan Payments & Payoff Engine)
 
-- **Status**: ✅ **Phase 1 Backend Implemented (2026-12-09)** — all Phase 0 decisions `S4-P0-1` – `S4-P0-18` decided by the human ([`sprint_4_decisions.md`](./sprint_4_decisions.md)); ADR-0023 and ADR-0007/0008/0009 revisions `Accepted`; doc sync and all shipped Sprint 4 specs (`VO-19..23`, `FM-33..34`, `LD-28..32`, `LN-01..21`, `LN-28..48`) `Approved`; Slices `B0`–`B4`, `B6`–`B9` implemented and verified offline (`B9` adds `2` async sweep indexes → `44` migrations / `26` async indexes). Gate 2 met 2026-12-10 (dev deploy + smoke tests 2026-12-09; engine coverage `96.39 %`); Phase 2 Frontend can start.
+- **Status**: ✅ **Implementation complete (2026-12-10), awaiting SPA dev deploy, browser smoke test and merge.** Phase 1 backend (`B0`–`B4`, `B6`–`B10`, Gate 2 met 2026-12-10) and Phase 2 frontend (`U0`–`U4`, **Gate 3 met 2026-12-10**, signed off by the human) are done; the cut items are Sprint 5 hand-offs (§9). Close-out steps: §10 "Sprint close-out".
+- **Phase 1 history**: ✅ **Phase 1 Backend Implemented (2026-12-09)** — all Phase 0 decisions `S4-P0-1` – `S4-P0-18` decided by the human ([`sprint_4_decisions.md`](./sprint_4_decisions.md)); ADR-0023 and ADR-0007/0008/0009 revisions `Accepted`; doc sync and all shipped Sprint 4 specs (`VO-19..23`, `FM-33..34`, `LD-28..32`, `LN-01..21`, `LN-28..48`) `Approved`; Slices `B0`–`B4`, `B6`–`B9` implemented and verified offline (`B9` adds `2` async sweep indexes → `44` migrations / `26` async indexes). Gate 2 met 2026-12-10 (dev deploy + smoke tests 2026-12-09; engine coverage `96.39 %`); Phase 2 Frontend can start.
 - **Branch**: `feature/sprint-4` (across `documentation/`, `backend/`, `frontend-web/`), already cut from `main` after the Sprint 3 and domain-refactor merges
 - **Target Duration**: **4 weeks** (Weeks 8–11) + ≈ 2.5 d accepted overrun — decided in `S4-P0-1`; S5–S7 shift by one week in [`sprint-roadmap.md`](../sprint-roadmap.md)
 - **Rev. 2 changes**: Sprint 3 and the `domain` refactor are merged, so Workstream 0 shrank from ≈ 6.25 d to ≈ 1.5 d. Every domain path uses the bounded-context layout (`domain::debt`, ADR-0023). Added `S4-P0-16` (Debt module & import rules) and `S4-P0-17` (errors/events stay at the crate root).
@@ -250,7 +251,7 @@ Same rules as Sprint 3: **UI mock approval gate** before each screen, zero JS fl
 | :--- | :--- | :--- | :--- | :--- |
 | **U0** | Lazy `/workspace/loans` child route; `AppShell` placeholder → live link (`canViewLoans`); `WorkspaceStore` selector `canManageLoans` (Owner/Member); `NonNegativeMoneyDto` in `shared/models/financial.ts` + Debt DTOs; Sprint 4 error codes EN/RU (incl. `NEGATIVE_AMOUNT`, `INVALID_LOAN_KIND_ID`, `INVALID_LOAN_ID`, `INVALID_LOAN_PAYMENT_ID`, and all Debt `404`/`409`/`410`/`422` codes); shared `PercentDisplay`; ledger feed shows `loan_payment` rows with a "Loan payment" badge (and the loan name in `description`) linking to **`/workspace/loans` when `workspaceStore.canViewLoans()` is `true`** and rendering as a plain non-link badge when `false` (`U0-A`, no feature import). | RBAC selectors (4 roles + Guest `view_loans` vs `view_all_transactions`-only), ESLint boundary, i18n parity | 1 d | Gate 2 (B9) |
 | **U1** | **Loans portfolio** (`/workspace/loans`): cards/table by kind, balance via `MoneyDisplay`, rate, next payment date, status, totals per currency. **Register/Edit/Delete dialogs** (kind combobox incl. custom kinds, immutable fields on edit; no card-link picker until Sprint 5). Help text: revolving credit-card debt is entered as a fixed-balance loan until Sprint 5. **Loan kinds dialog** (system read-only + family CRUD). | 4-role visibility, immutable fields, `409`/`410`/`422` mapping | 1.5 d | U0 |
-| **U2** | **Loan detail** (`/workspace/loans/:id`): metadata, payments history (keyset), "pending ledger" badge, **Record payment** dialog (pre-filled suggested split, `principal + interest == amount` validated with decimal strings, payer account picker, idempotency key per attempt, confirm step showing split + payer). *Stretch with B6:* **Reverse latest payment** confirm dialog *(B6 backend shipped; whether this dialog becomes must-have is open, §10)*. | split validation without floats, idempotency key reuse on retry, `409/410/422` (reverse-on-latest-only test with B6) | 1.75 d | U1 |
+| **U2** | **Loan detail** (`/workspace/loans/:id`): metadata, payments history (keyset), "pending ledger" badge, **Record payment** dialog (pre-filled suggested split, `principal + interest == amount` validated with decimal strings, payer account picker, idempotency key per attempt, confirm step showing split + payer). **Reverse latest payment** confirm dialog *(must-have since `UI-1` = A, 2026-12-10; shipped)*. | split validation without floats, idempotency key reuse on retry, `409/410/422` (reverse-on-latest-only test with B6) | 1.75 d | U1 |
 | **U3** | **Repayment planner** (`/workspace/loans/plan`, route declared before `:id`): strategy toggle, extra-budget input, compute (one call per strategy), side-by-side summary tables (baseline vs Avalanche vs Snowball: payoff date, total interest, interest saved), per-loan payoff order table, monthly balance table, negative-amortization warning, `EXCHANGE_RATE_UNAVAILABLE` message. No chart (Sprint 5). | tables from server strings, error states, route order | 1 d | U2 |
 | **U4** | Hardening to the Gate 3 level: bundle budgets, CSP, basic a11y checks, 2-axis code review. | `pnpm lint && pnpm test && pnpm build` | 0.25 d | U3 |
 
@@ -258,10 +259,12 @@ Same rules as Sprint 3: **UI mock approval gate** before each screen, zero JS fl
 
 ### Phase 2 Definition of Done (Gate 3)
 
-- [ ] Every new screen/dialog approved via interactive mock first.
-- [ ] Zero float arithmetic on money or rates; amounts from backend decimal strings only.
-- [ ] EN/RU 100 % key parity and 100 % coverage of the Sprint 4 `error.code`s that are in scope.
-- [ ] `pnpm lint`, `pnpm test`, `pnpm build` (production budgets) green; code review done.
+✅ **Gate 3 met — signed off by the human 2026-12-10.** Evidence in [`sprint_4_ui_plan.md`](./sprint_4_ui_plan.md) §2 U4.
+
+- [x] Every new screen/dialog approved via interactive mock first *(M1–M7 approved 2026-12-10 on the design canvas; delete-loan reuses the existing confirm pattern)*.
+- [x] Zero float arithmetic on money or rates; amounts from backend decimal strings only *(sums and differences on `bigint` units; `Number()` parses day/month integers only)*.
+- [x] EN/RU 100 % key parity and 100 % coverage of the Sprint 4 `error.code`s that are in scope *(parity spec plus all 88 `API_ERROR_CODES`, the 22 debt codes included)*.
+- [x] `pnpm lint`, `pnpm test`, `pnpm build` (production budgets) green; code review done *(2026-12-10: lint clean, 47 files / 213 tests passed, build within the `initial` budget and the new per-chunk debt budgets; debt chunks 6.71 / 9.68 / 6.29 kB gzip against the ≤ 30 KB target (UI-3); independent 2-axis review of U1–U3 with every bug finding fixed in U4)*.
 
 ---
 
@@ -291,7 +294,7 @@ Same rules as Sprint 3: **UI mock approval gate** before each screen, zero JS fl
 
 | Must (Sprint 4) | Stretch → Sprint 5 |
 | :--- | :--- |
-| B0–B4, B7, B8, B9; U0–U3; U4 to the Gate 3 level; **B6 payment reversal** *(moved here: shipped in Sprint 4, 2026-12-09)* | ~~B6 payment reversal~~ + U2 reverse dialog *(B6 shipped; whether the U2 reverse dialog becomes must-have is still open, §10)* |
+| B0–B4, B7, B8, B9; U0–U3; U4 to the Gate 3 level; **B6 payment reversal** *(moved here: shipped in Sprint 4, 2026-12-09)* | ~~B6 payment reversal + U2 reverse dialog~~ *(both shipped in Sprint 4: B6 2026-12-09, the dialog 2026-12-10 after `UI-1` = A)* |
 | Single-currency plans + baseline | Manual balance adjustments (`LoanBalanceAdjusted`) |
 | | Plan history list, `?preview=true` |
 | | U4 a11y polish beyond the gates |
@@ -309,13 +312,18 @@ Same rules as Sprint 3: **UI mock approval gate** before each screen, zero JS fl
 ## 9. Sprint 5 hand-offs created by this plan
 
 - **Must:** B5 credit-card linking with derived balance and linked payments (ADR-0014 revision, `S4-P0-2`/`-10`/`-18`, rules `LN-22..27`, migration `idx_loans_linked_account`).
-- ~~B6 payment reversal + its UI, if it does not make Sprint 4 (`LN-28..31`, `LD-31..32`).~~ *B6 shipped in Sprint 4 (2026-12-09), so it is no hand-off. The U2 reverse dialog's must-have status is still an open frontend question (§10); if it is left out of Sprint 4, it becomes a Sprint 5 item.*
+- ~~B6 payment reversal + its UI, if it does not make Sprint 4 (`LN-28..31`, `LD-31..32`).~~ *B6 shipped in Sprint 4 (2026-12-09) and the U2 reverse dialog shipped with it (`UI-1` = A, 2026-12-10); no hand-off.*
 - Stored plans with `portfolio_hash` / `is_stale` (`S4-P0-13` A, migrations `portfolio_hash`, `plan_currency`, `idx_repayment_plans_family`), plan history, `?preview=true`, planner chart (library choice).
 - Manual balance adjustments (`LoanBalanceAdjusted`).
 - Cross-currency loan payments (`S4-P0-4`).
 - `LinkedObligationsReader` real implementation from `recurring_payments.linked_loan_id` (ADR-0010) → `DebtServiceCost` includes insurance.
 - True Disposable Surplus as a default `extra_budget` once budgets exist (ADR-0013).
 - `LoanPaidOff` → notification consumer (Sprint 6).
+- **From the Phase 2 review (2026-12-10), small frontend follow-ups:**
+  - Plural forms in the i18n layer; the planner shows "14 mo." / "14 мес." until then.
+  - The record-payment dialog computes its date window when it opens, so a dialog left open past UTC midnight keeps the previous maximum (the server still checks `LN-50`).
+  - `role="radio"` button groups in `accounts`, `ledger` and `family` dialogs still have one tab stop per option; the debt dialogs use arrow keys (U4). Align them.
+  - Per-loan monthly balances in the planner's month table, if wanted (left out by the M7 decision).
 
 ---
 
@@ -336,4 +344,5 @@ Same rules as Sprint 3: **UI mock approval gate** before each screen, zero JS fl
 | **B6 — Payment Reversal** | ✅ Done (2026-12-09) | `LN-28..31`, `LD-31..32` `Approved` with 1:1 traceability; `Loan::reverse_latest_payment_at`, `LoanPayment::mark_reversed`/`to_reversed_event`, `Transaction::reverse_loan_payment_at` (standalone `Reversal`), `DsqlLoanRepository::reverse_payment` + `DsqlTransactionRepository::reverse_loan_payment`, `POST /loans/{id}/payments/{payment_id}/reverse`, `ledger_events`/`debt_events`/`snapshot_worker` + SAM EventBridge rules (`LoanPaymentReversed`, `LoanPaymentReversalLedgerized`), Layer 1 + Layer 2a + Layer 2b tests. |
 | **B9 — Wiring & Gates** | ✅ Done (2026-12-09) | `FamilyLedgerDebtPlannerServiceFunction` (13 HTTP routes) wired in `services-template.yaml`; post-review fixes applied (loan-rename replay, EMF sweep metric ordering, plan FX 2-dp rounding (0.01 floor), high-APR negative-amortization saturation, `debt_loans_same_currency` CHECK + 2 async sweep indexes bringing migrations to **44 / 26 indexes**); `sam/README.md`, `backend/README.md`, `api-design.md`, `database-schema.md`, `deployment/README.md`, `aws-deployment-and-teardown.md` (§4.8 DLQ/sweep runbook), and `smoke-tests.md` (§2C) synced; dev schema re-created (44 migrations / 16 categories / 11 loan kinds), `sam validate --lint` clean, 9 ARM64 binaries built, deployed to `dev`, smoke tests §2/§2C/B10 passed (2026-12-09). Coverage gap (`87.26 %` vs `≥ 95 %` on `debt/repayment/mod.rs`) closed 2026-12-10 (`96.39 %`, §5). |
 | **B10 — Implementation decisions (`IMP-0`–`IMP-16`)** | ✅ Done (2026-12-09) | Decided by the human 2026-12-09; revised `LN-05..08`, `LN-16`, `LN-18`, `LN-21`, `LN-28`, `LN-38`, `LN-39`, `LN-45`, `LN-47`, `LD-28`, `LD-29`, `LD-31` and new `LN-49..51` `Approved`; ADR-0008/0009 amendments `Accepted`. Code + tests done: fmt, clippy `-D warnings`, `cargo test --workspace` 535 passed / 0 failed, Docker PG16 (`infrastructure` ignored suite, `debt_events_pg`, `ledger_events_pg`) 63 passed / 0 failed; `api-design.md`, `database-schema.md`, deployment runbook synced. Dev schema re-created (44 migrations / 16 categories / 11 loan kinds), deployed (`familyledger-data-dev`, `familyledger-services-dev`), smoke tests §2/§2C and B10 checks (`LN-50`, missing `purpose`, `LN-49`, logs, DLQs=0, `reconciliation_sweep`) passed (2026-12-09). |
-| Phase 2 — Frontend `U0`–`U4` | 🔄 Planned (2026-12-10) | Gate 2 met; plan refined in [`sprint_4_ui_plan.md`](./sprint_4_ui_plan.md). U0–U2 scope grows: `payment_due_day` input/display, payment `purpose` control, `ledger_status: "failed"`, codes `INVALID_PAYMENT_DATE` / `INVALID_PAYMENT_DUE_DAY`, `PLAN_HORIZON_EXCEEDED` dropped. Decided 2026-12-10 (`UI-1`…`UI-5`, all A): the U2 reverse dialog is **must-have**; payer picker filtered by recording rights; debt chunk ≤ 30 KB gzip; extra payment pre-filled all-principal; planner monthly table by year. ≈ 6 d. |
+| Phase 2 — Frontend `U0`–`U4` | ✅ Done (2026-12-10) | Plan refined in [`sprint_4_ui_plan.md`](./sprint_4_ui_plan.md); `UI-1`…`UI-5` decided (all A): the U2 reverse dialog is **must-have**; payer picker filtered by recording rights; debt chunk ≤ 30 KB gzip; extra payment pre-filled all-principal; planner monthly table by year. Mocks M1–M7 approved. `frontend-web` commits on `feature/sprint-4`: U0 `a9ea3b4`, U1 `cf32579`, U2 `7ee0446`, U3 `a3bbf4b`, U4 `6ea915c` (focus trap, keyboard tables, chunk budgets, review fixes). **Gate 3 met 2026-12-10** (§6). |
+| Sprint close-out | 🔄 Pending | Implementation complete in all three repos. Still to do: SPA build + S3 upload + CloudFront invalidation on `dev` ([Deployment Hub](../../deployment/README.md) step 8), the Debt Planner browser checks in [`smoke-tests.md` §3](../../deployment/smoke-tests.md#3-browser-checklist-and-running-the-spa-locally) (item 7), then merge `feature/sprint-4` to `main` in `documentation/`, `backend/` and `frontend-web/`. |
