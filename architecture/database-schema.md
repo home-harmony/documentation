@@ -189,7 +189,7 @@ CREATE TABLE debt_loans (
   monthly_payment_curr  CHAR(3)       NOT NULL,
   next_payment_date     DATE          NOT NULL,
   payment_due_day       SMALLINT      NOT NULL CHECK (payment_due_day BETWEEN 1 AND 31),
-  opened_at             DATE          NOT NULL,
+  opened_date             DATE          NOT NULL,
   expected_payoff_date  DATE,
   status                VARCHAR(20)   NOT NULL DEFAULT 'active' CHECK (status IN ('active','paid_off','paused')),
   created_at            TIMESTAMPTZ   NOT NULL DEFAULT now(),
@@ -207,7 +207,7 @@ CREATE TABLE debt_loan_payments (
   id                    UUID PRIMARY KEY,  -- CHECK debt_loan_payments_id_uuid_v7
   loan_id               UUID          NOT NULL,
   family_id             UUID          NOT NULL REFERENCES family_families(id),
-  paid_at               DATE          NOT NULL,
+  paid_date               DATE          NOT NULL,
   amount_value          NUMERIC(19,4) NOT NULL,
   amount_currency       CHAR(3)       NOT NULL,
   principal_portion     NUMERIC(19,4) NOT NULL,
@@ -217,6 +217,9 @@ CREATE TABLE debt_loan_payments (
   created_at            TIMESTAMPTZ   NOT NULL DEFAULT now(),
   idempotency_key       UUID          NOT NULL,
   source_account_id       UUID        NOT NULL, -- Sprint 4 (B0): payer account
+  source_amount_value     NUMERIC(19,4),        -- Sprint 5 (B0): cross-currency payment, amount in the payer's currency (LN-55)
+  source_amount_currency  CHAR(3),              -- Sprint 5 (B0): set together with source_amount_value
+  destination_account_id  UUID,                 -- Sprint 5 (B0): linked credit card (ADR-0014 rev. 2026-12-10, LN-26)
   recorded_by             UUID        NOT NULL, -- Sprint 4 (B0): member who recorded the payment
   purpose                 VARCHAR(16) NOT NULL CHECK (purpose IN ('installment','extra')), -- IMP-3 (LN-18)
   prev_next_payment_date  DATE        NOT NULL, -- Sprint 4 (B0): restored by a reversal
@@ -227,19 +230,24 @@ CREATE TABLE debt_loan_payments (
   ledger_attempts         SMALLINT    NOT NULL DEFAULT 0 CHECK (ledger_attempts >= 0), -- IMP-12 (LN-51)
   last_republished_at     TIMESTAMPTZ,          -- IMP-12 (LN-51): sweep fairness order
   ledger_failed_at        TIMESTAMPTZ,          -- IMP-12 (LN-51): set after 8 republishes
+  CONSTRAINT debt_loan_payments_source_amount_pair
+    CHECK ((source_amount_value IS NULL) = (source_amount_currency IS NULL)), -- Sprint 5 (B0)
   UNIQUE (family_id, idempotency_key),
   FOREIGN KEY (family_id, loan_id) REFERENCES debt_loans(family_id, id),
   FOREIGN KEY (family_id, linked_transaction_id) REFERENCES ledger_transactions(family_id, id),
   FOREIGN KEY (family_id, source_account_id) REFERENCES payment_accounts(family_id, id),         -- Sprint 4 (B0)
+  FOREIGN KEY (family_id, destination_account_id) REFERENCES payment_accounts(family_id, id),    -- Sprint 5 (B0)
   FOREIGN KEY (family_id, recorded_by) REFERENCES family_members(family_id, id),                 -- Sprint 4 (B0)
   FOREIGN KEY (family_id, reversed_by) REFERENCES family_members(family_id, id),                 -- Sprint 4 (B0)
   FOREIGN KEY (family_id, reversal_transaction_id) REFERENCES ledger_transactions(family_id, id) -- Sprint 4 (B0)
 );
 ```
 
-*Sprint 4 (`B0` — `S4-P0-15` = B)*: the six marked columns and four FKs live **in the original** `20260616000010_create_debt_loan_payments.sql` (and `20260616000027_idx_loan_payments.sql` indexes `(family_id, loan_id, paid_at, id)` for tenant-qualified keyset pagination), keeping the base table schema at 18 tables plus two async reconciliation-sweep indexes added in `B9` (`20261209000001`–`20261209000002`, total **44** migrations / **26** async indexes). `NOT NULL` works because the table is created fresh on a reset/empty cluster ([`aws-deployment-and-teardown.md` §4.4](../deployment/aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-23-environment-to-sprint-4)).
+*Sprint 4 (`B0` — `S4-P0-15` = B)*: the six marked columns and four FKs live **in the original** `20260616000010_create_debt_loan_payments.sql` (and `20260616000027_idx_loan_payments.sql` indexes `(family_id, loan_id, paid_date, id)` for tenant-qualified keyset pagination), keeping the base table schema at 18 tables plus two async reconciliation-sweep indexes added in `B9` (`20261209000001`–`20261209000002`, total **44** migrations / **26** async indexes). `NOT NULL` works because the table is created fresh on a reset/empty cluster ([`aws-deployment-and-teardown.md` §4.4](../deployment/aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-23-environment-to-sprint-4)).
 
 *Implementation decisions (2026-12-09, `IMP-0`)*: `purpose`, `prev_payment_due_day` and the ledger sync bookkeeping (`ledger_attempts`, `last_republished_at`, `ledger_failed_at`) were also added **in place** to the same migration (dev schema re-created; still **44** migrations / **26** async indexes). The bookkeeping is persistence-only: the reconciliation sweep increments `ledger_attempts` and stamps `last_republished_at` on each republish, sets `ledger_failed_at` instead after `8` attempts, and a successful link (`linked_transaction_id` or `reversal_transaction_id`) resets all three (`LN-51`). `ledger_status` on the API is `"failed"` if `ledger_failed_at` is set, else `"ledgerized"` if `linked_transaction_id` is set, else `"pending"`.
+
+*Sprint 5 (`B0`, 2026-12-10, `IMP-0`)*: `source_amount_value` / `source_amount_currency` (cross-currency payments, `LN-55`), `destination_account_id` (payments on a linked credit card, ADR-0014 revision 2026-12-10) and their FK and pair CHECK were added **in place** to the same migration; `paid_at` became `paid_date` (ADR-0025 D3). With the `debt_repayment_plans`, `exchange_rates`, `budget_envelopes` and `goal_contributions` changes below and two new async indexes (`20261210000001`–`20261210000002`) the total is **46** migrations / **28** async indexes. The dev schema must be re-created ([`aws-deployment-and-teardown.md` §4.4B](../deployment/aws-deployment-and-teardown.md#44b-upgrading-a-sprint-4-environment-to-sprint-5)).
 
 #### `debt_repayment_plans`
 ```sql
@@ -249,14 +257,17 @@ CREATE TABLE debt_repayment_plans (
   strategy              VARCHAR(20)   NOT NULL CHECK (strategy IN ('avalanche','snowball')),
   extra_budget_value    NUMERIC(19,4) NOT NULL,
   extra_budget_currency CHAR(3)       NOT NULL,
+  plan_currency         CHAR(3)       NOT NULL,  -- Sprint 5 (B0): family home currency at generation time
+  portfolio_hash        CHAR(64)      NOT NULL,  -- Sprint 5 (B0): SHA-256 hex over the plan inputs (LN-53)
   generated_at          TIMESTAMPTZ   NOT NULL DEFAULT now(),
-  estimated_payoff      DATE,
+  estimated_payoff_date DATE,                    -- Sprint 5 (B0): was estimated_payoff (ADR-0025 D3)
   interest_saved_value  NUMERIC(19,4),
-  projection            JSONB         NOT NULL   -- JSON serialized Vec<MonthlyProjection>
+  projection            JSONB         NOT NULL,  -- JSON serialized Vec<MonthlyProjection>
+  UNIQUE (family_id, id)
 );
 ```
 
-*Unused in Sprint 4*: repayment plans are computed on demand by `POST /loans/repayment-plan/generate` and not stored (`S4-P0-13` B). Stored plans (`portfolio_hash`, `plan_currency`, `is_stale`) are Sprint 5.
+*Unused in Sprint 4*: repayment plans were computed on demand by `POST /loans/repayment-plan/generate` and not stored (`S4-P0-13` B). Sprint 5 B2 stores one row per call (`LN-52`); `is_stale` is computed on read by comparing `portfolio_hash` with the current portfolio (`LN-53`), so it is not a column.
 
 ---
 
@@ -296,7 +307,7 @@ CREATE TABLE recurring_payment_records (
   family_id               UUID          NOT NULL REFERENCES family_families(id),
   actual_amount_value     NUMERIC(19,4) NOT NULL,
   actual_amount_currency  CHAR(3)       NOT NULL,
-  paid_at                 DATE          NOT NULL,
+  paid_date                 DATE          NOT NULL,
   linked_transaction_id   UUID,
   created_at              TIMESTAMPTZ   NOT NULL DEFAULT now(),
   idempotency_key         UUID          NOT NULL,
@@ -338,7 +349,7 @@ CREATE TABLE budget_envelopes (
   limit_amount_value  NUMERIC(19,4) NOT NULL,
   limit_currency      CHAR(3)       NOT NULL,
   order_index         SMALLINT      NOT NULL DEFAULT 0,
-  alert_threshold     SMALLINT      NOT NULL DEFAULT 80, -- percentage (80 = 80%)
+  alert_threshold_percent SMALLINT  NOT NULL DEFAULT 80 CHECK (alert_threshold_percent BETWEEN 1 AND 100), -- ADR-0025 D6 (Sprint 5 B0)
   UNIQUE (budget_id, category_id),
   FOREIGN KEY (family_id, budget_id) REFERENCES budget_monthly_budgets(family_id, id)
 );
@@ -372,7 +383,7 @@ CREATE TABLE goal_contributions (
   family_id             UUID          NOT NULL REFERENCES family_families(id),
   amount_value          NUMERIC(19,4) NOT NULL,
   amount_currency       CHAR(3)       NOT NULL,
-  contributed_at        DATE          NOT NULL,
+  contributed_date        DATE          NOT NULL,
   linked_transaction_id UUID,
   created_at            TIMESTAMPTZ   NOT NULL DEFAULT now(),
   idempotency_key       UUID          NOT NULL,
@@ -390,17 +401,22 @@ CREATE TABLE goal_contributions (
 ```sql
 CREATE TABLE exchange_rates (
   id             UUID PRIMARY KEY,  -- CHECK exchange_rates_id_uuid_v7
+  provider       VARCHAR(20)   NOT NULL CHECK (provider IN ('bnm','ecb')),
   base_currency  CHAR(3)       NOT NULL,
   quote_currency CHAR(3)       NOT NULL,
-  rate           NUMERIC(18,8) NOT NULL,
-  fetched_at     TIMESTAMPTZ   NOT NULL,
-  UNIQUE (base_currency, quote_currency, fetched_at)
+  rate           NUMERIC(18,8) NOT NULL CHECK (rate > 0),  -- 1 quote_currency = rate base_currency
+  rate_date      DATE          NOT NULL,                   -- official date stated by the provider
+  fetched_at     TIMESTAMPTZ   NOT NULL,                   -- audit only, never used for selection
+  CONSTRAINT exchange_rates_distinct_pair CHECK (base_currency <> quote_currency),
+  UNIQUE (provider, base_currency, quote_currency, rate_date)
 );
 ```
 
+*Sprint 5 (`B0`, ADR-0016 amendment 2026-12-10)*: `provider` and `rate_date` were added in place and the unique key moved from `fetched_at` to `(provider, base_currency, quote_currency, rate_date)`, so the fetcher inserts with `ON CONFLICT DO NOTHING`. The lookup (direct → inverse → cross via MDL, `FX-04`) arrives in B3; until then `DsqlExchangeRateReader` reads the direct pair ordered by `rate_date`, BNM first.
+
 ---
 
-## 2. Asynchronous Indexes (26 Indexes)
+## 2. Asynchronous Indexes (28 Indexes)
 
 Indexes are created asynchronously via `CREATE INDEX ASYNC` to respect Aurora DSQL rules (explicit `ASC`/`DESC` sort modifiers are omitted because Aurora DSQL index definitions do not support them; the planner uses backward index scans for `ORDER BY ... DESC`):
 
@@ -430,7 +446,7 @@ CREATE INDEX ASYNC idx_tx_account_dst_deleted ON ledger_transactions (family_id,
 -- 5. Debt Loans & Payments
 CREATE INDEX ASYNC idx_loan_kinds_family ON debt_loan_kinds (family_id);
 CREATE INDEX ASYNC idx_loans_family ON debt_loans (family_id, status);
-CREATE INDEX ASYNC idx_loan_payments ON debt_loan_payments (family_id, loan_id, paid_at, id); -- Sprint 4 B0 tenant-qualified keyset index
+CREATE INDEX ASYNC idx_loan_payments ON debt_loan_payments (family_id, loan_id, paid_date, id); -- Sprint 4 B0 tenant-qualified keyset index
 CREATE INDEX ASYNC idx_loan_payments_pending_ledger ON debt_loan_payments (linked_transaction_id, ledger_failed_at, last_republished_at, created_at, id); -- Sprint 4 debt_events pending ledgerization sweep (LN-51 order)
 CREATE INDEX ASYNC idx_loan_payments_pending_reversal ON debt_loan_payments (reversal_transaction_id, ledger_failed_at, last_republished_at, created_at, id); -- Sprint 4 debt_events pending reversal sweep (LN-51 order)
 
@@ -438,12 +454,14 @@ CREATE INDEX ASYNC idx_loan_payments_pending_reversal ON debt_loan_payments (rev
 CREATE INDEX ASYNC idx_recurring_family ON recurring_payments (family_id, is_active);
 CREATE INDEX ASYNC idx_recurring_due ON recurring_payments (next_due_date) WHERE is_active = true;
 CREATE INDEX ASYNC idx_recurring_linked_loan ON recurring_payments (linked_loan_id) WHERE linked_loan_id IS NOT NULL;
-CREATE INDEX ASYNC idx_recurring_records ON recurring_payment_records (recurring_payment_id, paid_at);
+CREATE INDEX ASYNC idx_recurring_records ON recurring_payment_records (recurring_payment_id, paid_date);
 
 -- 7. Savings Goals
 CREATE INDEX ASYNC idx_goals_family ON planning_savings_goals (family_id, status);
-CREATE INDEX ASYNC idx_goal_contributions ON goal_contributions (goal_id, contributed_at);
+CREATE INDEX ASYNC idx_goal_contributions ON goal_contributions (goal_id, contributed_date);
 
 -- 8. Exchange Rates
-CREATE INDEX ASYNC idx_exchange_rates ON exchange_rates (base_currency, quote_currency, fetched_at);
+CREATE INDEX ASYNC idx_exchange_rates ON exchange_rates (base_currency, quote_currency, rate_date);
+CREATE INDEX ASYNC idx_loans_linked_account ON debt_loans (family_id, linked_account_id); -- Sprint 5 B0: linking checks (LN-22..27)
+CREATE INDEX ASYNC idx_repayment_plans_family ON debt_repayment_plans (family_id, strategy, generated_at, id); -- Sprint 5 B0: latest stored plan (LN-52)
 ```

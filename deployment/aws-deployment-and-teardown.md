@@ -237,7 +237,7 @@ When pulling changes onto a workstation or CI runner that has **Docker**, **AWS 
    ```
 2. **Step B — Docker (or Rancher Desktop) PostgreSQL 16 Layer 2a Full Integration Suite (every `#[ignore]` test)**:
    ```bash
-   # Requires Docker Desktop / daemon running (migrations_pg 44 migrations / 26 indexes / 16 categories / 11 loan kinds,
+   # Requires Docker Desktop / daemon running (migrations_pg 46 migrations / 28 indexes / 16 categories / 11 loan kinds,
    # infrastructure *_pg repos, plus ledger_events_pg and debt_events_pg end-to-end choreography tests)
    cargo test -p infrastructure -- --ignored --test-threads=1
    cargo test -p ledger_service --test ledger_events_pg -- --ignored --test-threads=1
@@ -451,7 +451,7 @@ aws lambda invoke `
 
 Get-Content target/migrate-response.json
 # Expected on fresh cluster (Sprint 4 baseline):
-# {"message":"Schema migrations completed successfully","total_migrations":44,"applied_now":44,"already_applied":0,"active_async_jobs":0}
+# {"message":"Schema migrations completed successfully","total_migrations":46,"applied_now":46,"already_applied":0,"active_async_jobs":0}
 # CloudWatch structured logs also report seeded_categories: 16 and seeded_loan_kinds: 11.
 
 Remove-Item target/migrate-response.json -Force
@@ -905,6 +905,21 @@ Then run, in this order:
 5. **Sync outputs**: [Step 7](#step-7-synchronize-all-3-stack-outputs-to-backendenvenv--smoke-check). On a new cluster, `DSQL_*` changes, and `API_GATEWAY_URL` changes too if you recreated `services`.
 6. **Redeploy `core`, then deploy the SPA.** First redeploy `core` with the same command and parameters as [Step 2](#step-2-deploy-the-core-stack-familyledger-core-env). The 2026-12-10 template fixes the CloudFront CSP `connect-src`: it now names the region (`https://*.execute-api.<region>.amazonaws.com`, `https://*.auth.<region>.amazoncognito.com`). Browsers ignore a wildcard in the middle of a host name, so the old policy blocked the SPA's API calls on CloudFront. No resource is replaced: the response headers policy updates in place and CloudFront picks it up within minutes. Then deploy the SPA from the matching `frontend-web/` revision: [Step 8](#step-8-build--deploy-frontend-angular-spa-frontend-web-to-s3--cloudfront). Old SPA builds that still send the role `"other"` get `400 INVALID_JSON`.
 7. **Verify** with [`smoke-tests.md`](./smoke-tests.md), including the snapshot worker checks (§4.7 below).
+
+### 4.4B Upgrading a Sprint 4 Environment to Sprint 5
+
+Sprint 5 B0 (2026-12-10, `IMP-0`) changed existing migrations **in place** before any production deployment, so a Sprint 4 schema cannot be upgraded by applying new files; sqlx would also reject the changed checksums. Total: **46** migrations / **28** async indexes.
+
+- **Renamed columns (ADR-0025):** `debt_loans.opened_date`, `debt_loan_payments.paid_date`, `recurring_payment_records.paid_date`, `goal_contributions.contributed_date`, `budget_envelopes.alert_threshold_percent`, `debt_repayment_plans.estimated_payoff_date`.
+- **New columns:** `debt_loan_payments.source_amount_value`, `source_amount_currency`, `destination_account_id`; `debt_repayment_plans.plan_currency`, `portfolio_hash`; `exchange_rates.provider`, `rate_date` with the new unique key `(provider, base_currency, quote_currency, rate_date)`.
+- **New async indexes:** `idx_loans_linked_account` (`20261210000001`), `idx_repayment_plans_family` (`20261210000002`).
+
+> [!IMPORTANT]
+> **Dev schema recreation required (one-time, dev only).** Use one of the two options in §4.4 (new cluster, or drop every application table plus `_sqlx_migrations`), then run §4.4 steps 1–7, expecting `"total_migrations":46,"applied_now":46,"already_applied":0,"active_async_jobs":0` from `migrate_runner`.
+>
+> **Drain the event queues first.** Messages already queued in `ledger-events` / `debt-events` (and their DLQs) carry the old `paid_at` field and fail to parse after the deploy. Before recreating, check that the queues and DLQs are empty (`ApproximateNumberOfMessages` = 0, see §4.8); purge any DLQ messages you do not need, because their rows disappear with the schema anyway.
+>
+> **Deploy backend and SPA together.** The API now answers `paid_date` / `opened_date` / `has_negative_amortization` and rejects unknown request fields with `400 INVALID_JSON`; a Sprint 4 SPA build breaks against it.
 
 ### 4.5 Clean 3-Stack Recreation (Preserving Existing Aurora DSQL Cluster)
 

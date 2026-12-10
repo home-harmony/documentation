@@ -161,7 +161,7 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
   - `principal: PositiveMoney` (immutable), `current_balance: NonNegativeMoney` (`Money<NonNegative>`, `>= 0`; `PositiveMoney` at registration, `IMP-1`; may exceed `principal`, `IMP-2`)
   - `annual_interest_rate: AnnualInterestRate` (stored as a fraction, `0 ..= 9.999999`)
   - `monthly_payment: PositiveMoney` (minimum payment)
-  - `next_payment_date: NaiveDate`, `opened_at: NaiveDate` (immutable), `expected_payoff_date: Option<NaiveDate>`
+  - `next_payment_date: NaiveDate`, `opened_date: NaiveDate` (immutable), `expected_payoff_date: Option<NaiveDate>`
   - `payment_due_day: u8` (`1..=31`) — the bank's contract day; optional input on create/update (derived from `next_payment_date.day()` when omitted), validated as `next_payment_date.day() == min(payment_due_day, last_day_of(month))` (`422 INVALID_PAYMENT_DUE_DAY`), always returned (`IMP-3`, `LN-49`)
   - `status: LoanStatus` (`Active`, `PaidOff`, `Paused`) — `Active ↔ Paused` by edit; `PaidOff` only by a payment, left only by a reversal; a `PaidOff` loan stays editable while its status stays `PaidOff` (`IMP-6`)
   - `linked_account_id: Option<AccountId>` -- always `None` in Sprint 4 (rejected on the API); Sprint 5 links a `CreditCard` account and derives the balance from it (ADR-0014).
@@ -170,12 +170,12 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
   - `id: LoanPaymentId` (UUID v7)
   - `loan_id: LoanId`
   - `family_id: FamilyId`
-  - `paid_at: NaiveDate`
+  - `paid_date: NaiveDate`
   - `amount: PositiveMoney`
   - `principal_portion: NonNegativeMoney`, `interest_portion: NonNegativeMoney`, `remaining_balance: NonNegativeMoney` (all `Money<NonNegative>`, `>= 0`)
   - `source_account_id: AccountId` -- payer account, same currency as the loan *(Sprint 4)*
   - `recorded_by: MemberId` *(Sprint 4)*
-  - `purpose: PaymentPurpose` (`installment` | `extra`) -- an `installment` covers exactly one scheduled due date (`next_payment_date` advances one period on `payment_due_day`); an `extra` never moves the schedule; `paid_at` plays no role (`IMP-4`, `LN-18`) *(Sprint 4)*
+  - `purpose: PaymentPurpose` (`installment` | `extra`) -- an `installment` covers exactly one scheduled due date (`next_payment_date` advances one period on `payment_due_day`); an `extra` never moves the schedule; `paid_date` plays no role (`IMP-4`, `LN-18`) *(Sprint 4)*
   - `prev_next_payment_date: NaiveDate`, `prev_payment_due_day: u8` -- restored by a reversal *(Sprint 4)*
   - `linked_transaction_id: Option<TransactionId>` -- set after LoanPaymentLedgerized event
   - `reversed_at: Option<DateTime<Utc>>`, `reversed_by: Option<MemberId>`, `reversal_transaction_id: Option<TransactionId>` -- set by the reversal (`LoanPaymentReversed`, then `LoanPaymentReversalLedgerized`) *(Sprint 4, implemented in B6)*
@@ -193,8 +193,8 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
 - **`RepaymentPlan` (Read Model / Domain Service Output)**:
   - Output of `RepaymentPlanCalculator` (`debt::repayment`). **Sprint 4: computed on demand and not stored**; `debt_repayment_plans` stays unused. Stored plans with `is_stale` arrive in Sprint 5 (`PlanId`, UUID v7).
   - Input (`RepaymentPlanInput` / `POST /loans/repayment-plan/generate`): `strategy: Strategy` (`avalanche`, `snowball`), `extra_budget: NonNegativeMoney` (`>= 0`, in the family `home_currency` = `plan_currency`). Loans in other currencies are converted with the latest stored rate, rounded half-even to 2 dp with a `0.01` floor for any non-zero amount (`IMP-10`, `LN-45`).
-  - Output (`PlanResult` / `RepaymentPlanResponse`): `strategy`, `plan_currency: CurrencyCode`, `summary` and `baseline: PlanSummary` (`months: u32`, `total_interest: NonNegativeMoney`, `payoff_month: YearMonth | null`), `interest_saved: SignedMoney` (`baseline.total_interest − summary.total_interest`), `months_saved: i32`, `loan_summaries: Vec<LoanPayoffSummary>` (per loan: `payoff_month: YearMonth | null`, `payoff_month_index`, `total_interest`, `total_paid`, `remaining_balance`, `negative_amortization: bool`), `projections: Vec<MonthlyProjection>` (per month and loan: `starting_balance`, `interest`, `principal: SignedMoney` — negative when the payment is below the interest —, `payment`, `ending_balance`), `excluded_loans` (non-active loans with their `PlanLoanStatus`: `paused`, `paid_off`, `deleted`; `LN-40`).
-  - A plan in which nothing pays off within the 600-month horizon is still `200`: unpaid loans have `payoff_month: null` and `negative_amortization` where it applies; there is no `PLAN_HORIZON_EXCEEDED` (`IMP-15`).
+  - Output (`PlanResult` / `RepaymentPlanResponse`): `strategy`, `plan_currency: CurrencyCode`, `summary` and `baseline: PlanSummary` (`months: u32`, `total_interest: NonNegativeMoney`, `payoff_month: YearMonth | null`), `interest_saved: SignedMoney` (`baseline.total_interest − summary.total_interest`), `months_saved: i32`, `loan_summaries: Vec<LoanPayoffSummary>` (per loan: `payoff_month: YearMonth | null`, `payoff_month_index`, `total_interest`, `total_paid`, `remaining_balance`, `has_negative_amortization: bool`), `projections: Vec<MonthlyProjection>` (per month and loan: `starting_balance`, `interest`, `principal: SignedMoney` — negative when the payment is below the interest —, `payment`, `ending_balance`), `excluded_loans` (non-active loans with their `PlanLoanStatus`: `paused`, `paid_off`, `deleted`; `LN-40`).
+  - A plan in which nothing pays off within the 600-month horizon is still `200`: unpaid loans have `payoff_month: null` and `has_negative_amortization` where it applies; there is no `PLAN_HORIZON_EXCEEDED` (`IMP-15`).
   - *Superseded field names (pre-Sprint 4 sketch): `RepaymentStrategy` → `Strategy`, `extra_monthly_budget` → `extra_budget`, `projection` → `projections`, `estimated_payoff_date: NaiveDate` → `summary.payoff_month: Option<YearMonth>`, `total_interest_saved: NonNegativeMoney` → `interest_saved: SignedMoney`.*
 
 ---
@@ -240,7 +240,7 @@ Monthly spending envelopes. Automatically pre-seeded with committed recurring ob
   - `approved_at: Option<DateTime<Utc>>`
 - **`BudgetEnvelope` (Child Entity)**:
   - `id: BudgetEnvelopeId`, `budget_id: BudgetId`, `category_id: CategoryId`
-  - `limit_amount: Money`, `order_index: i16`, `alert_threshold: i16`
+  - `limit_amount: Money`, `order_index: i16`, `alert_threshold_percent: i16` (1..=100)
   - *Note: `spent` is computed dynamically via `SUM(ledger_transactions)` at read time (no stored `spent_value` column) to avoid OCC hot rows and handle amendments accurately.*
 
 *Lifecycle Flow Note:*
@@ -268,7 +268,7 @@ Goal-based savings projection and tracking against family savings capacity.
   - `goal_id: GoalId`
   - `family_id: FamilyId`
   - `amount: Money`
-  - `contributed_at: NaiveDate`
+  - `contributed_date: NaiveDate`
   - `linked_transaction_id: Option<TransactionId>`
   - `note: Option<String>`
   - `idempotency_key: Uuid`
