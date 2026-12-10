@@ -86,12 +86,14 @@ Mocks use the OKLCH tokens in `frontend-web/src/styles.css`, are interactive, an
 | M1 Loans portfolio (incl. empty state, Guest read-only) | U1 | ✅ 2026-12-10 |
 | M2 Register / Edit loan dialog | U1 | ✅ 2026-12-10 |
 | M3 Loan kinds dialog | U1 | ✅ 2026-12-10 |
-| M4 Loan detail with payment history and ledger badges | U2 | — |
-| M5 Record payment dialog (form → confirm) | U2 | — |
-| M6 Reverse payment dialog | U2 (if UI-1 = A) | — |
+| M4 Loan detail with payment history and ledger badges | U2 | ✅ 2026-12-10 |
+| M5 Record payment dialog (form → confirm) | U2 | ✅ 2026-12-10 |
+| M6 Reverse payment dialog | U2 (if UI-1 = A) | ✅ 2026-12-10 |
 | M7 Repayment planner | U3 | — |
 
 M1–M3 were approved as drawn on the design canvas "Sprint 4 Debt Planner — mocks M1–M3" (cards grouped by kind, per-currency totals, a numeric due-day field that falls back to the next payment date's day when blank). U1 follows them with one deliberate gap: the "Repayment planner" header button from M1 arrives with U3, and loan names link to the detail page from U2.
+
+M4–M6 were approved as drawn on the same canvas (row 2). U2 follows them. The reverse dialog shows the restored next payment date as one anchored month back for an installment, because the stored previous date is not in the payment DTO; the server still restores the stored value.
 
 Delete-loan uses the existing confirm pattern (`delete-account-dialog`) and needs no separate mock.
 
@@ -100,6 +102,6 @@ Delete-loan uses the existing confirm pattern (`delete-account-dialog`) and need
 1. ~~Human decides UI-1 … UI-5.~~ Done 2026-12-10 (all A).
 2. U0 (no mock needed: route, models, API service, i18n, badge).
 3. ~~Mocks M1–M3 → approval → U1.~~ Mocks approved and U1 implemented 2026-12-10.
-4. Mocks M4–M6 → approval → U2.
+4. ~~Mocks M4–M6 → approval → U2.~~ Mocks approved and U2 implemented 2026-12-10.
 5. Mock M7 → approval → U3.
 6. U4, then Gate 3 (sprint plan §6).
