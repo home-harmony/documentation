@@ -130,8 +130,8 @@ CREATE TABLE ledger_transactions (
   amount_currency             CHAR(3)       NOT NULL,
   source_account_id           UUID,                                       -- NULL for external income
   destination_account_id      UUID,                                       -- NULL for external expense
-  destination_amount_value    NUMERIC(19,4),                              -- cross-currency transfer
-  destination_amount_currency CHAR(3),                                    -- cross-currency transfer
+  destination_amount_value    NUMERIC(19,4),                              -- cross-currency transfer / loan_payment (LD-33)
+  destination_amount_currency CHAR(3),                                    -- cross-currency transfer / loan_payment (LD-33)
   category_id                 UUID REFERENCES ledger_categories(id),
   amendment_of_id             UUID,                                       -- NULL for original entries; points to corrected tx
   tags                        JSONB         NOT NULL DEFAULT '[]'::jsonb, -- JSON array of tags
@@ -217,7 +217,7 @@ CREATE TABLE debt_loan_payments (
   created_at            TIMESTAMPTZ   NOT NULL DEFAULT now(),
   idempotency_key       UUID          NOT NULL,
   source_account_id       UUID        NOT NULL, -- Sprint 4 (B0): payer account
-  source_amount_value     NUMERIC(19,4),        -- Sprint 5 (B0): cross-currency payment, amount in the payer's currency (LN-55)
+  source_amount_value     NUMERIC(19,4),        -- Sprint 5 (B0; written since B4): cross-currency payment, amount in the payer's currency (LN-55)
   source_amount_currency  CHAR(3),              -- Sprint 5 (B0): set together with source_amount_value
   destination_account_id  UUID,                 -- Sprint 5 (B0): linked credit card (ADR-0014 rev. 2026-12-10, LN-26)
   recorded_by             UUID        NOT NULL, -- Sprint 4 (B0): member who recorded the payment
