@@ -314,7 +314,7 @@ Empty database, so in order and in one shell — later sections reuse variables 
 
    If a `ledger_status` is still `pending`, wait 10 s and repeat that step's `GET`s.
 5. **Logs, DLQs and the sweep** — as [Sprint 4 checklist §8](./sprint-4-gate-2-checklist.md#8-smoke-tests) step 5, with `exchange-rate-fetcher` added to the log loop and `ExchangeRateFetchDeadLetterQueueUrl` to the DLQ loop. Expected: no `ERROR` lines, all DLQs `0`, sweep `"pending_count":0,"stale_count":0,"failed_payment_ids":[]`.
-6. **Browser** — [`smoke-tests.md` §3](./smoke-tests.md#3-browser-checklist-and-running-the-spa-locally) checks 1–8. The Sprint 5 UI slices (U1–U3) are not built yet, so there are no Sprint 5 browser checks; check 7 confirms the renamed fields render (`paid_date`, `opened_date`).
+6. **Browser** — [`smoke-tests.md` §3](./smoke-tests.md#3-browser-checklist-and-running-the-spa-locally) checks 1–9. Check 7 confirms the renamed fields render (`paid_date`, `opened_date`); check 9 covers the Sprint 5 UI (U1–U4b, built after this checklist was first written).
 7. **Clean up** — delete the two Cognito test users and confirm the app client is back to `ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH` ([Sprint 4 checklist §8](./sprint-4-gate-2-checklist.md#8-smoke-tests) step 6).
 
 ---

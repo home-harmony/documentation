@@ -185,7 +185,7 @@ Every new screen or dialog gets an interactive mock first (as M1–M7 in Sprint 
 | Phase / Slice | Status | Notes |
 | :--- | :--- | :--- |
 | Branches | ✅ Done | `feature/sprint-5` cut from `main` in all three repos (2026-12-10). |
-| W0 — Sprint 4 close-out | ⬜ Pending | §3 |
+| W0 — Sprint 4 close-out | ⬜ Pending | §3. Proposed (2026-12-11): skip it and confirm Sprint 4 through the Sprint 5 deploy from zero ([`sprint-5-fresh-deploy.md`](../../deployment/sprint-5-fresh-deploy.md) §0.2), which ships the CSP fix and the current SPA. |
 | Phase 0 — Decisions | ✅ Done — Gate 1 met (2026-12-10) | §5. `S5-P0-1` = B, `S5-P0-2` … `-12` = A; roadmap shifted the same day. ADR-0014 revision, ADR-0016 and ADR-0023 amendments **accepted** by the human; rules `LN-22..27`, `LN-52..57`, `LD-33`, `FX-01..07` and the Proposed Revisions **approved** (rules stay `Status: Draft` until their slice adds tests; revisions applied in B0/B4). Open Question answered (`LN-57`). `spec_traceability` green. |
 | B0 — Prefactoring | 🟡 Code done (2026-12-10); dev deploy pending | R1–R5, R7, R8, R11 and U0's rename share. Renames in all layers (backend, SPA `debt-planner`, specs, docs); `deny_unknown_fields` on 11 request DTOs + one `400` test per service; in-place migrations (`exchange_rates` `provider`/`rate_date`, `debt_loan_payments` `source_amount_*`/`destination_account_id`, `debt_repayment_plans` `plan_currency`/`portfolio_hash`, `contributed_date`, `alert_threshold_percent`, `estimated_payoff_date`) + 2 async indexes → **46** migrations / **28** indexes; `domain::fx` skeleton + boundary row. New errors/events and their goldens moved to the slices that first use them (B1/B2/B4), to avoid dead variants. Gates: fmt, clippy, `cargo test --workspace` (548 passed) and `pnpm lint/test/build` green; the 63 PG16 tests (`cargo test --workspace -- --ignored`) green, run by the human on 2026-12-10. Still to do on `dev`: drain queues, re-create schema, deploy backend + SPA together (`aws-deployment-and-teardown.md` §4.4B). |
 | B1 — Credit-card linking | 🟡 Code done (2026-12-10); committed and pushed; dev deploy pending | `LN-22..27`, `LN-57` `Approved` (domain `ln_credit_card_linking.rs`, HTTP `linking_api.rs`, PG16 `ln_23_*` race test); `LN-09` revision applied (covers `PUT` only); `LD-33` (c)/(e) implemented (linked payment's ledger row moves money from the payer into the card), rule stays `Draft` until B4 adds (b)/(d). `POST /loans/{id}/link` and `/unlink` (route policies 13 → 15), `POST /loans` with `linked_account_id`, card locked `FOR UPDATE` on link, `LinkedAccountBalanceReader` (derived balance on reads and plans), `destination_account_id` persisted and in `LoanPaymentResponse`, 9 new error codes. Gates: fmt, clippy, `cargo test --workspace` (562 passed) and `-- --ignored` (64 PG16 tests) green. Doc sync: `api-design.md`, `ubiquitous-language.md`. |
@@ -216,3 +216,24 @@ Every new screen or dialog gets an interactive mock first (as M1–M7 in Sprint 
   - worst case, 4 loans × 600 months (`LN-38` cap): **2.3 ms**.
 - **Against the `S5-P0-12` criteria:** chunk budget met. Parse time < 1 ms is met for plans up to about 10 years; the 50-year worst case takes about 2.3 ms.
 - **Decision (human, 2026-12-11): accepted.** 50-year plans will be rare, and the parse runs once per plan load (time grows about 1 µs per loan-month entry). The parse criterion is now **< 1 ms for a typical plan, < 5 ms at the `LN-38` cap**. The pilot passes, so the rollout to the other features that ADR-0025 step 3 allows is unblocked; it is not yet scheduled.
+
+---
+
+## 11. Sprint 5 close-out (2026-12-11)
+
+**State.** All code is done, committed and pushed on `feature/sprint-5`: backend B0–B4 (`bbc8043`), B5 wiring; frontend U0–U4b (`3405c57`). Nothing is deployed to AWS yet. The sprint closes when the release runbook below passes and the human items are answered.
+
+**Release runbook:** [`deployment/sprint-5-fresh-deploy.md`](../../deployment/sprint-5-fresh-deploy.md). It sets up a new workstation, runs the gates, deletes the `dev` environment (all `familyledger-*` stacks, the Aurora DSQL cluster and the Lambda log groups) and deploys it again from zero, then runs the API smoke tests (`smoke-tests.md` §2, §2C, §2D) and browser checks 1–9 (check 9, the Sprint 5 UI, added today). It replaces the in-place upgrade path of [`sprint-5-gate-2-checklist.md`](../../deployment/sprint-5-gate-2-checklist.md) §6 for this release; the checklist stays the source for the gate commands and expected numbers.
+
+**Human items, in the order they come up**
+
+| # | Item | Where |
+| :--- | :--- | :--- |
+| 1 | W0: confirm "skip, confirmed through the deploy from zero" | runbook §0.2, tracker row W0 |
+| 2 | Confirm the `fx/mod.rs` line-coverage threshold (≥ 95 % proposed) after measuring it | runbook B.3, checklist §3 |
+| 3 | Run the release runbook (workstation, AWS) | runbook A–E |
+| 4 | Scheduler role of `familyledger-exchange-rate-fetch-dev`: does it have `sqs:SendMessage` on the fetch DLQ? If not, a Sprint 6 fix (explicit scheduler role in `services-template.yaml`) | runbook D.8 |
+| 5 | `LD-31` wording: the approved spec said the reversal "copies" the source amount; the code mirrors it like every `Reversal`, and the B4 change adjusted the sentence. Confirm the wording | `backend/specs/`, tracker row B4 |
+| 6 | Record results in §10 (B0–B5 → ✅), attach the coverage report, open the three PRs `feature/sprint-5` → `main` | runbook F |
+
+**Carried to Sprint 6** (besides §9): the ADR-0025 rollout to the other features (`accounts`, `ledger`, `family` DTOs; the shared account lookup is done, U4b); `backend/infrastructure/sam/samconfig-services.toml` holds a real `DsqlClusterIdentifier` while `samconfig-data.toml` has a placeholder, so replace it with the placeholder (the runbooks pass the identifier with `--parameter-overrides`); about 7 kB left under the 500 kB initial-bundle warning.
