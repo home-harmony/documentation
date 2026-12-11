@@ -209,4 +209,5 @@ Every new screen or dialog gets an interactive mock first (as M1–M7 in Sprint 
   - 3 loans × 60 months: 0.19 ms;
   - 4 loans × 120 months: 0.46 ms;
   - worst case, 4 loans × 600 months (`LN-38` cap): **2.3 ms**.
-- **Against the `S5-P0-12` criteria:** chunk budget met. Parse time < 1 ms is met for plans up to about 10 years; the 50-year worst case takes about 2.3 ms. **Human to decide:** accept this, and roll Zod out to the other features as ADR-0025 step 3 allows; or keep the pilot to `debt-planner`.
+- **Against the `S5-P0-12` criteria:** chunk budget met. Parse time < 1 ms is met for plans up to about 10 years; the 50-year worst case takes about 2.3 ms.
+- **Decision (human, 2026-12-11): accepted.** 50-year plans will be rare, and the parse runs once per plan load (time grows about 1 µs per loan-month entry). The parse criterion is now **< 1 ms for a typical plan, < 5 ms at the `LN-38` cap**. The pilot passes, so the rollout to the other features that ADR-0025 step 3 allows is unblocked; it is not yet scheduled.
