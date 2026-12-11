@@ -409,6 +409,181 @@ aws lambda invoke --function-name "familyledger-debt-events-${ENV}" --region "$R
   --cli-binary-format raw-in-base64-out --payload '{"job":"reconciliation_sweep"}' /dev/stdout
 ```
 
+### 2D. Sprint 5: FX rates, credit-card linking, stored plans, cross-currency payments
+
+Exercises `GET /exchange-rates` (`FX-07`), registering a credit-card loan linked to a card with its derived balance (`LN-57`, `LN-25`) and a payment into the card (`LN-26`, `LD-33` (c)), stored plans with `is_stale` (`LN-52..54`), and a cross-currency payment from an `MDL` account with its dual-amount ledger row and reversal (`LN-55..56`, `LD-33` (b), `LD-31`). Run after §2C in the same shell: reuses `$FAMILY_ID`, `$ACC_ID` (`USD`, balance `1000.00`), `$LOAN_ID` (`Smoke Mortgage`, `USD`, balance `1000.00` after the §2C reversal) and `$GROCERIES_ID`. **Run the exchange-rate fetch first** ([runbook §4.9](./aws-deployment-and-teardown.md#49-exchange-rate-fetcher-operations-exchange_rate_fetcher)); without rates step 1 returns `422`. The `source_amount` of step 5 is a fixed `4400.00 MDL`, not computed from the fetched rate: the API stores what the payer states (`LN-55`).
+
+<details open>
+<summary><strong>PowerShell</strong></summary>
+
+```powershell
+# 1. GET /exchange-rates -> direct BNM and ECB rows; an unknown pair -> 422
+$r1 = Invoke-FlApi GET "/exchange-rates?base_currency=MDL&quote_currency=USD" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$r2 = Invoke-FlApi GET "/exchange-rates?base_currency=USD&quote_currency=EUR" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$r3 = Invoke-FlApi GET "/exchange-rates?base_currency=USD&quote_currency=AAA" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"1. fx mdl_usd=$($r1.Status) provider=$($r1.Body.provider) derived=$($r1.Body.is_derived) rate=$($r1.Body.rate) date=$($r1.Body.rate_date) | usd_eur=$($r2.Status) provider=$($r2.Body.provider) | bad_pair=$($r3.Status) $($r3.Body.code)"
+
+# 2. Credit card with 300.00 spending; credit-card loan registered and linked in one step -> balance derived from the card
+$today = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
+$card = Invoke-FlApi POST "/accounts" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{ name = "Smoke Card"; kind = "credit_card"; currency = "USD"; opening_balance = "0.00"; included_in_budget = $true }
+$CARD_ID = $card.Body.id
+$spend = Invoke-FlApi POST "/transactions" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    kind = "expense"; amount = @{ amount = "300.00"; currency = "USD" }; source_account_id = $CARD_ID; category_id = $GROCERIES_ID
+    description = "Card spending"; occurred_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"); idempotency_key = [guid]::NewGuid().Guid
+}
+$kinds = Invoke-FlApi GET "/loan-kinds" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$CC_KIND_ID = ($kinds.Body.items | Where-Object { $_.code -eq "credit_card" -and $_.is_system }).id
+$cardLoan = Invoke-FlApi POST "/loans" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    name = "Smoke Card Loan"; loan_kind_id = $CC_KIND_ID; linked_account_id = $CARD_ID
+    principal = @{ amount = "300.00"; currency = "USD" }; annual_interest_rate_percent = "24.00"
+    monthly_payment = @{ amount = "50.00"; currency = "USD" }; next_payment_date = $today; opened_date = $today
+}
+$CARD_LOAN_ID = $cardLoan.Body.id
+"2. card loan card=$($card.Status) spend=$($spend.Status) loan=$($cardLoan.Status) source=$($cardLoan.Body.balance_source) linked=$($cardLoan.Body.linked_account_id -eq $CARD_ID) bal=$($cardLoan.Body.current_balance.amount)"
+
+# 3. Payment on the linked loan goes into the card (principal only)
+$cardPay = Invoke-FlApi POST "/loans/$CARD_LOAN_ID/payments" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    amount = @{ amount = "100.00"; currency = "USD" }; principal_portion = @{ amount = "100.00"; currency = "USD" }
+    interest_portion = @{ amount = "0.00"; currency = "USD" }; purpose = "extra"
+    paid_date = $today; source_account_id = $ACC_ID; idempotency_key = [guid]::NewGuid().Guid
+}
+Start-Sleep -Seconds 5
+$cardPays = Invoke-FlApi GET "/loans/$CARD_LOAN_ID/payments" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$cardAcc = Invoke-FlApi GET "/accounts/$CARD_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$cardLoanGet = Invoke-FlApi GET "/loans/$CARD_LOAN_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$acc = Invoke-FlApi GET "/accounts/$ACC_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"3. linked pay=$($cardPay.Status) dest_is_card=$($cardPay.Body.destination_account_id -eq $CARD_ID) ledger_status=$($cardPays.Body.items[0].ledger_status) card_bal=$($cardAcc.Body.current_balance.amount) loan_bal=$($cardLoanGet.Body.current_balance.amount) acc_bal=$($acc.Body.current_balance.amount)"
+
+# 4. Stored plan: generate stores it; GET returns the same plan, not stale
+$gen = Invoke-FlApi POST "/loans/repayment-plan/generate" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{ strategy = "avalanche"; extra_budget = @{ amount = "100.00"; currency = "USD" } }
+$stored = Invoke-FlApi GET "/loans/repayment-plan?strategy=avalanche" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"4. stored plan generate=$($gen.Status) stale=$($gen.Body.is_stale) get=$($stored.Status) same_plan=$($gen.Body.plan_id -eq $stored.Body.plan_id) stale=$($stored.Body.is_stale)"
+
+# 5. MDL account pays the USD mortgage: source_amount required; with it -> 201
+$mdl = Invoke-FlApi POST "/accounts" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{ name = "Smoke Lei"; kind = "bank_account"; currency = "MDL"; opening_balance = "10000.00"; included_in_budget = $true }
+$MDL_ID = $mdl.Body.id
+$xBody = @{
+    amount = @{ amount = "250.00"; currency = "USD" }; principal_portion = @{ amount = "240.00"; currency = "USD" }
+    interest_portion = @{ amount = "10.00"; currency = "USD" }; purpose = "installment"
+    paid_date = $today; source_account_id = $MDL_ID; idempotency_key = [guid]::NewGuid().Guid
+}
+$noSource = Invoke-FlApi POST "/loans/$LOAN_ID/payments" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $xBody
+$xBody.source_amount = @{ amount = "4400.00"; currency = "MDL" }
+$xBody.idempotency_key = [guid]::NewGuid().Guid
+$xPay = Invoke-FlApi POST "/loans/$LOAN_ID/payments" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $xBody
+$X_PAY_ID = $xPay.Body.id
+"5. cross-currency missing_source=$($noSource.Status) $($noSource.Body.code) pay=$($xPay.Status) source_amount=$($xPay.Body.source_amount.amount) $($xPay.Body.source_amount.currency) loan_bal=$($xPay.Body.remaining_balance.amount)"
+
+# 6. Ledger row: amount = what left the MDL account, destination_amount = loan amount; plan is now stale
+Start-Sleep -Seconds 5
+$xPays = Invoke-FlApi GET "/loans/$LOAN_ID/payments" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$xItem = $xPays.Body.items | Where-Object { $_.id -eq $X_PAY_ID }
+$xTxList = Invoke-FlApi GET "/transactions?kind=loan_payment&limit=10" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$xTx = [PSCustomObject]@{ Body = ($xTxList.Body.items | Where-Object { $_.id -eq $xItem.linked_transaction_id }) }
+$mdlAcc = Invoke-FlApi GET "/accounts/$MDL_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$stale = Invoke-FlApi GET "/loans/repayment-plan?strategy=avalanche" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"6. ledger_status=$($xItem.ledger_status) tx_amount=$($xTx.Body.amount.amount) $($xTx.Body.amount.currency) tx_dest=$($xTx.Body.destination_amount.amount) $($xTx.Body.destination_amount.currency) mdl_bal=$($mdlAcc.Body.current_balance.amount) plan stale=$($stale.Body.is_stale)"
+
+# 7. Reverse: loan back to 1000.00 USD, MDL account gets 4400.00 MDL back
+$xRev = Invoke-FlApi POST "/loans/$LOAN_ID/payments/$X_PAY_ID/reverse" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+Start-Sleep -Seconds 5
+$loanAfter = Invoke-FlApi GET "/loans/$LOAN_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$mdlAfter = Invoke-FlApi GET "/accounts/$MDL_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"7. reverse=$($xRev.Status) loan_bal=$($loanAfter.Body.current_balance.amount) mdl_bal=$($mdlAfter.Body.current_balance.amount)"
+```
+
+</details>
+
+<details>
+<summary><strong>Bash / Zsh</strong> (needs <code>curl</code> and <code>jq</code>)</summary>
+
+```bash
+# 1. GET /exchange-rates -> direct BNM and ECB rows; an unknown pair -> 422
+fl_api GET "/exchange-rates?base_currency=MDL&quote_currency=USD" "$A" "$FAMILY_ID"
+R1="mdl_usd=$STATUS provider=$(jq -r .provider <<<"$BODY") derived=$(jq -r .is_derived <<<"$BODY") rate=$(jq -r .rate <<<"$BODY") date=$(jq -r .rate_date <<<"$BODY")"
+fl_api GET "/exchange-rates?base_currency=USD&quote_currency=EUR" "$A" "$FAMILY_ID"
+R2="usd_eur=$STATUS provider=$(jq -r .provider <<<"$BODY")"
+fl_api GET "/exchange-rates?base_currency=USD&quote_currency=AAA" "$A" "$FAMILY_ID"
+echo "1. fx $R1 | $R2 | bad_pair=$STATUS $(jq -r .code <<<"$BODY")"
+
+# 2. Credit card with 300.00 spending; credit-card loan registered and linked in one step -> balance derived from the card
+TODAY="$(date -u +%Y-%m-%d)"
+fl_api POST /accounts "$A" "$FAMILY_ID" '{"name":"Smoke Card","kind":"credit_card","currency":"USD","opening_balance":"0.00","included_in_budget":true}'
+S1=$STATUS; CARD_ID="$(jq -r .id <<<"$BODY")"
+SPEND="$(jq -nc --arg acc "$CARD_ID" --arg cat "$GROCERIES_ID" --arg key "$(uuid)" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{kind:"expense", amount:{amount:"300.00",currency:"USD"}, source_account_id:$acc, category_id:$cat,
+    description:"Card spending", occurred_at:$at, idempotency_key:$key}')"
+fl_api POST /transactions "$A" "$FAMILY_ID" "$SPEND"; S2=$STATUS
+fl_api GET /loan-kinds "$A" "$FAMILY_ID"
+CC_KIND_ID="$(jq -r '.items[] | select(.code=="credit_card" and .is_system) | .id' <<<"$BODY")"
+CARD_LOAN="$(jq -nc --arg k "$CC_KIND_ID" --arg card "$CARD_ID" --arg d "$TODAY" \
+  '{name:"Smoke Card Loan", loan_kind_id:$k, linked_account_id:$card,
+    principal:{amount:"300.00",currency:"USD"}, annual_interest_rate_percent:"24.00",
+    monthly_payment:{amount:"50.00",currency:"USD"}, next_payment_date:$d, opened_date:$d}')"
+fl_api POST /loans "$A" "$FAMILY_ID" "$CARD_LOAN"; CARD_LOAN_ID="$(jq -r .id <<<"$BODY")"
+echo "2. card loan card=$S1 spend=$S2 loan=$STATUS source=$(jq -r .balance_source <<<"$BODY") linked=$([ "$(jq -r .linked_account_id <<<"$BODY")" = "$CARD_ID" ] && echo true || echo false) bal=$(jq -r .current_balance.amount <<<"$BODY")"
+
+# 3. Payment on the linked loan goes into the card (principal only)
+CARD_PAY="$(jq -nc --arg acc "$ACC_ID" --arg d "$TODAY" --arg key "$(uuid)" \
+  '{amount:{amount:"100.00",currency:"USD"}, principal_portion:{amount:"100.00",currency:"USD"},
+    interest_portion:{amount:"0.00",currency:"USD"}, purpose:"extra",
+    paid_date:$d, source_account_id:$acc, idempotency_key:$key}')"
+fl_api POST "/loans/$CARD_LOAN_ID/payments" "$A" "$FAMILY_ID" "$CARD_PAY"
+S=$STATUS; DEST_IS_CARD="$([ "$(jq -r .destination_account_id <<<"$BODY")" = "$CARD_ID" ] && echo true || echo false)"
+sleep 5
+fl_api GET "/loans/$CARD_LOAN_ID/payments" "$A" "$FAMILY_ID"; LS="$(jq -r '.items[0].ledger_status' <<<"$BODY")"
+fl_api GET "/accounts/$CARD_ID" "$A" "$FAMILY_ID"; CB="$(jq -r .current_balance.amount <<<"$BODY")"
+fl_api GET "/loans/$CARD_LOAN_ID" "$A" "$FAMILY_ID"; LB="$(jq -r .current_balance.amount <<<"$BODY")"
+fl_api GET "/accounts/$ACC_ID" "$A" "$FAMILY_ID"
+echo "3. linked pay=$S dest_is_card=$DEST_IS_CARD ledger_status=$LS card_bal=$CB loan_bal=$LB acc_bal=$(jq -r .current_balance.amount <<<"$BODY")"
+
+# 4. Stored plan: generate stores it; GET returns the same plan, not stale
+fl_api POST /loans/repayment-plan/generate "$A" "$FAMILY_ID" '{"strategy":"avalanche","extra_budget":{"amount":"100.00","currency":"USD"}}'
+S=$STATUS; PLAN_ID="$(jq -r .plan_id <<<"$BODY")"; ST="$(jq -r .is_stale <<<"$BODY")"
+fl_api GET "/loans/repayment-plan?strategy=avalanche" "$A" "$FAMILY_ID"
+echo "4. stored plan generate=$S stale=$ST get=$STATUS same_plan=$([ "$(jq -r .plan_id <<<"$BODY")" = "$PLAN_ID" ] && echo true || echo false) stale=$(jq -r .is_stale <<<"$BODY")"
+
+# 5. MDL account pays the USD mortgage: source_amount required; with it -> 201
+fl_api POST /accounts "$A" "$FAMILY_ID" '{"name":"Smoke Lei","kind":"bank_account","currency":"MDL","opening_balance":"10000.00","included_in_budget":true}'
+MDL_ID="$(jq -r .id <<<"$BODY")"
+X_BODY="$(jq -nc --arg acc "$MDL_ID" --arg d "$TODAY" --arg key "$(uuid)" \
+  '{amount:{amount:"250.00",currency:"USD"}, principal_portion:{amount:"240.00",currency:"USD"},
+    interest_portion:{amount:"10.00",currency:"USD"}, purpose:"installment",
+    paid_date:$d, source_account_id:$acc, idempotency_key:$key}')"
+fl_api POST "/loans/$LOAN_ID/payments" "$A" "$FAMILY_ID" "$X_BODY"; MISSING="$STATUS $(jq -r .code <<<"$BODY")"
+X_BODY="$(jq -c --arg key "$(uuid)" '.source_amount={amount:"4400.00",currency:"MDL"} | .idempotency_key=$key' <<<"$X_BODY")"
+fl_api POST "/loans/$LOAN_ID/payments" "$A" "$FAMILY_ID" "$X_BODY"; X_PAY_ID="$(jq -r .id <<<"$BODY")"
+echo "5. cross-currency missing_source=$MISSING pay=$STATUS source_amount=$(jq -r '.source_amount | "\(.amount) \(.currency)"' <<<"$BODY") loan_bal=$(jq -r .remaining_balance.amount <<<"$BODY")"
+
+# 6. Ledger row: amount = what left the MDL account, destination_amount = loan amount; plan is now stale
+sleep 5
+fl_api GET "/loans/$LOAN_ID/payments" "$A" "$FAMILY_ID"
+X_ITEM="$(jq -c --arg id "$X_PAY_ID" '.items[] | select(.id==$id)' <<<"$BODY")"
+fl_api GET "/transactions?kind=loan_payment&limit=10" "$A" "$FAMILY_ID"
+X_TX="$(jq -c --arg id "$(jq -r .linked_transaction_id <<<"$X_ITEM")" '.items[] | select(.id==$id)' <<<"$BODY")"
+fl_api GET "/accounts/$MDL_ID" "$A" "$FAMILY_ID"; MB="$(jq -r .current_balance.amount <<<"$BODY")"
+fl_api GET "/loans/repayment-plan?strategy=avalanche" "$A" "$FAMILY_ID"
+echo "6. ledger_status=$(jq -r .ledger_status <<<"$X_ITEM") tx_amount=$(jq -r '.amount | "\(.amount) \(.currency)"' <<<"$X_TX") tx_dest=$(jq -r '.destination_amount | "\(.amount) \(.currency)"' <<<"$X_TX") mdl_bal=$MB plan stale=$(jq -r .is_stale <<<"$BODY")"
+
+# 7. Reverse: loan back to 1000.00 USD, MDL account gets 4400.00 MDL back
+fl_api POST "/loans/$LOAN_ID/payments/$X_PAY_ID/reverse" "$A" "$FAMILY_ID"; S=$STATUS
+sleep 5
+fl_api GET "/loans/$LOAN_ID" "$A" "$FAMILY_ID"; LB="$(jq -r .current_balance.amount <<<"$BODY")"
+fl_api GET "/accounts/$MDL_ID" "$A" "$FAMILY_ID"
+echo "7. reverse=$S loan_bal=$LB mdl_bal=$(jq -r .current_balance.amount <<<"$BODY")"
+```
+
+</details>
+
+Expected lines are listed in [`sprint-5-gate-2-checklist.md` §10](./sprint-5-gate-2-checklist.md#10-smoke-tests). Then confirm no `ERROR` logs in `exchange-rate-fetcher` and an empty fetch DLQ:
+
+```bash
+aws logs tail "/aws/lambda/familyledger-exchange-rate-fetcher-${ENV}" --since 30m --region "$REGION"
+DLQ_URL="$(aws cloudformation describe-stacks --stack-name "familyledger-services-${ENV}" --region "$REGION" \
+  --query "Stacks[0].Outputs[?OutputKey=='ExchangeRateFetchDeadLetterQueueUrl'].OutputValue" --output text)"
+aws sqs get-queue-attributes --queue-url "$DLQ_URL" --attribute-names ApproximateNumberOfMessages --region "$REGION"   # "0"
+```
+
 ---
 
 ## 3. Browser checklist and running the SPA locally
