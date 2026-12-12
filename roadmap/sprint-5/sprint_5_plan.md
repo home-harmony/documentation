@@ -237,3 +237,41 @@ Every new screen or dialog gets an interactive mock first (as M1–M7 in Sprint 
 | 6 | Record results in §10 (B0–B5 → ✅), attach the coverage report, open the three PRs `feature/sprint-5` → `main` | runbook F |
 
 **Carried to Sprint 6** (besides §9): the ADR-0025 rollout to the other features (`accounts`, `ledger`, `family` DTOs; the shared account lookup is done, U4b); `backend/infrastructure/sam/samconfig-services.toml` holds a real `DsqlClusterIdentifier` while `samconfig-data.toml` has a placeholder, so replace it with the placeholder (the runbooks pass the identifier with `--parameter-overrides`); about 7 kB left under the 500 kB initial-bundle warning.
+
+---
+
+## 12. Deploy From Zero Progress & Open Findings (2026-12-11 – 2026-12-12)
+
+Paused mid-Part E (browser checks 1–3 done; checks 4–9 + cleanup + Part F remaining).
+
+### Completed (`sprint-5-fresh-deploy.md` Parts 0–D + Part E API)
+- **Part 0 decisions (human):** delete & recreate DSQL cluster; CloudFront Cognito callback URLs (D.2 + D.9); skip W0 (confirmed through Sprint 5 fresh deploy); `fx/mod.rs` ≥ 95% line-coverage threshold confirmed.
+- **Part B gates:**
+  - **B.1:** `cargo fmt --all --check` clean; `clippy` 0 warnings; **582 passed, 0 failed, 68 ignored** (after adding `fx/mod.rs` tests below).
+  - **B.2:** PostgreSQL 16 Docker suites: **68 passed, 0 failed**.
+  - **B.3:** `debt/repayment/mod.rs` **96.41%**; `fx/mod.rs` **99.25%** (initially 79.70% → raised by adding unit tests in `backend/domain/tests/fx_exchange_rates.rs`); saved to `backend/target/llvm-cov-domain-summary.txt`.
+  - **B.4:** `pnpm lint` clean; **282 passed (56 files)**; production build **493.50 kB** initial (0 budget warnings).
+  - **B.5:** `data-stream-template.yaml` and `services-template.yaml` valid; `template.yaml` warning `W8001` only (unused `IsDev` condition).
+  - **B.6:** all 8 ARM64 Lambda packages (10 binaries) built.
+- **Part C teardown:** deleted old `services`, `data`, emptied SPA bucket + deleted `core`, deleted old DSQL cluster and all 8 `/aws/lambda/familyledger-*` log groups; verified zero remaining resources.
+- **Part D fresh deploy (`dev`, `us-east-1`):**
+  - New Aurora DSQL cluster created and `ACTIVE`; `core`, `data`, `services` deployed; `migrate_runner` applied **46 / 46** migrations (16 categories, 11 loan kinds); `familyledger_app` role + grants applied; `core` updated to CloudFront callback URLs; SPA uploaded + CloudFront invalidated.
+  - **D.8 wiring checks:** all 4 schedules `ENABLED`, `EventInvokeConfig` retries=2 + DLQ destination, 3 alarms `OK`, 3 event source mappings `Enabled`. **Scheduler role open item resolved:** SAM auto-generated both `lambda:InvokeFunction` and `sqs:SendMessage` on `familyledger-exchange-rate-fetch-dlq-dev` (no explicit role fix needed).
+  - **D.8 FX fetch:** first run `{"bnm_inserted":40,"ecb_inserted":29}`, second run `{"bnm_inserted":0,"ecb_inserted":0}`.
+- **Part E API smoke tests (`smoke-tests.md` §1, §2, §2C, §2D):** all passed (`0` `ERROR` logs across all 8 Lambdas, `0` messages in all 4 DLQs, `reconciliation_sweep` returned `pending_count: 0, stale_count: 0, failed_payment_ids: []`). Cognito test users `smoke-alice@example.com` and `smoke-bob@example.com` remain active until browser checks finish.
+
+### Deploy Bugs Found & Fixed (live in `dev`; uncommitted on `feature/sprint-5`)
+1. **`backend/domain/tests/fx_exchange_rates.rs`:** added tests for `RateProvider::as_str`/`try_from_str`, `ExchangeRate` getters, `pair_label`, and same-currency `lookup_rate` (`fx/mod.rs` coverage 79.70% → 99.25%).
+2. **`frontend-web/angular.json`:** disabled `optimization.styles.inlineCritical` and `optimization.fonts` in production config — Angular's Beasties emitted `<link media="print">` + an inline `<script>` blocked by CloudFront's strict CSP (`script-src 'self'`), leaving the SPA unstyled.
+3. **`backend/infrastructure/sam/services-template.yaml`:** changed `CorsConfiguration.AllowOrigins` from top-level `Fn::If` to a YAML list using `!Ref AWS::NoValue` for `http://localhost:4200` — SAM's `HttpApi` transformer was overwriting `x-amazon-apigateway-cors` with the `Fn::If` array, causing API Gateway to drop CORS (`CorsConfiguration: null`) and return `404` on `OPTIONS` preflights.
+4. **`documentation/deployment/smoke-tests.md` §1:** added `--supported-identity-providers COGNITO` to `update-user-pool-client` (omitting it cleared `SupportedIdentityProviders` to `null` and broke Hosted UI with `/error`).
+
+### New UI/UX Findings from Browser Checks 1–3 (to address next session)
+1. **Invite Member dialog layout & date format (`frontend-web/src/app/features/family/components/invite-member-dialog/`):** in Russian (`Копировать токен`), the token value + copy button overflows the left card and overlaps the adjacent `Действует до` (`expires_at`) card; `expires_at` also renders as raw ISO-8601 (`2026-12-19T18:24:03.626558903Z`) instead of a localized formatted date.
+2. **Invited new-user sign-up / Google login UX:** an unregistered invitee who opened the `/join` link tried signing in with Google credentials and couldn't log in (Google OIDC IdP is not configured in `dev`, and the Hosted UI lands on Sign In without guiding unregistered invitees to Sign Up or enabling Google OIDC). Decide whether to configure Google OIDC in `dev` and/or improve the `/join` → Sign Up onboarding UX.
+
+### Next Session Resume Checklist
+1. Fix the Invite Member dialog overflow + localized `expires_at` formatting, rebuild/redeploy SPA.
+2. Complete browser checks **4–9** (`smoke-tests.md` §3).
+3. Delete Cognito test users `smoke-alice@example.com` and `smoke-bob@example.com` and verify app client auth flows (`ALLOW_USER_SRP_AUTH`, `ALLOW_REFRESH_TOKEN_AUTH`, `SupportedIdentityProviders: ["COGNITO"]`).
+4. Finish **Part F**: mark B0–B5 ✅ and W0 skipped in §10, commit the uncommitted fixes on `feature/sprint-5` across all 3 repos, attach `target/llvm-cov-domain-summary.txt`, and open/merge PRs to `main`.

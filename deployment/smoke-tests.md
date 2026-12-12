@@ -28,9 +28,10 @@ foreach ($u in "smoke-alice@example.com", "smoke-bob@example.com") {
 
 # Temporarily allow ADMIN_USER_PASSWORD_AUTH
 aws cognito-idp update-user-pool-client --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID `
+  --supported-identity-providers COGNITO `
   --explicit-auth-flows ALLOW_ADMIN_USER_PASSWORD_AUTH ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH `
   --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile `
-  --callback-urls "http://localhost:4200/auth/callback" --logout-urls "http://localhost:4200/auth/logout" --region $REGION
+  --callback-urls "$CLOUDFRONT_URL/auth/callback" --logout-urls "$CLOUDFRONT_URL/auth/logout" --region $REGION
 
 function Get-IdToken($user) {
   aws cognito-idp admin-initiate-auth --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID `
@@ -42,9 +43,10 @@ $BOB_TOKEN   = Get-IdToken "smoke-bob@example.com"
 
 # Revert to production auth flows
 aws cognito-idp update-user-pool-client --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID `
+  --supported-identity-providers COGNITO `
   --explicit-auth-flows ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH `
   --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile `
-  --callback-urls "http://localhost:4200/auth/callback" --logout-urls "http://localhost:4200/auth/logout" --region $REGION
+  --callback-urls "$CLOUDFRONT_URL/auth/callback" --logout-urls "$CLOUDFRONT_URL/auth/logout" --region $REGION
 ```
 
 </details>
@@ -63,9 +65,10 @@ done
 
 # Temporarily allow ADMIN_USER_PASSWORD_AUTH
 aws cognito-idp update-user-pool-client --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
+  --supported-identity-providers COGNITO \
   --explicit-auth-flows ALLOW_ADMIN_USER_PASSWORD_AUTH ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH \
   --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile \
-  --callback-urls "http://localhost:4200/auth/callback" --logout-urls "http://localhost:4200/auth/logout" --region "$REGION"
+  --callback-urls "$CLOUDFRONT_URL/auth/callback" --logout-urls "$CLOUDFRONT_URL/auth/logout" --region "$REGION"
 
 get_id_token() {
   aws cognito-idp admin-initiate-auth --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
@@ -77,9 +80,10 @@ export BOB_TOKEN="$(get_id_token smoke-bob@example.com)"
 
 # Revert to production auth flows
 aws cognito-idp update-user-pool-client --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
+  --supported-identity-providers COGNITO \
   --explicit-auth-flows ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH \
   --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile \
-  --callback-urls "http://localhost:4200/auth/callback" --logout-urls "http://localhost:4200/auth/logout" --region "$REGION"
+  --callback-urls "$CLOUDFRONT_URL/auth/callback" --logout-urls "$CLOUDFRONT_URL/auth/logout" --region "$REGION"
 ```
 
 </details>
