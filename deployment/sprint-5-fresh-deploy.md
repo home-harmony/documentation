@@ -128,10 +128,10 @@ Nothing here touches AWS except `sam validate`.
 
 | Step | Do | Expected |
 | :--- | :--- | :--- |
-| B.1 | Checklist [§2](./sprint-5-gate-2-checklist.md#2-offline-gates): `cargo fmt --check`, `clippy`, `cargo test --workspace` | no diff; 0 warnings; **580 passed, 0 failed, 68 ignored** |
+| B.1 | Checklist [§2](./sprint-5-gate-2-checklist.md#2-offline-gates): `cargo fmt --check`, `clippy`, `cargo test --workspace` | no diff; 0 warnings; **582 passed, 0 failed, 68 ignored** (580 before the `fx/mod.rs` coverage tests of 2026-12-12) |
 | B.2 | Checklist §2: the three PostgreSQL 16 suites (Docker running) | **68 passed** (`migrations_pg`: 46 migrations, 28 async indexes, 16 categories, 11 loan kinds) |
-| B.3 | Checklist [§3](./sprint-5-gate-2-checklist.md#3-coverage-report): `cargo llvm-cov -p domain --summary-only` | `debt/repayment/mod.rs` ≥ 95 %; note `fx/mod.rs` |
-| B.4 | Frontend: `cd "$FRONTEND_DIR" && pnpm install --frozen-lockfile && pnpm lint && pnpm test && pnpm build` | lint clean; **282 passed (56 files)**; build without budget warnings, initial ≈ 493.5 kB |
+| B.3 | Checklist [§3](./sprint-5-gate-2-checklist.md#3-coverage-report): `cargo llvm-cov -p domain --summary-only` | `debt/repayment/mod.rs` ≥ 95 %; `fx/mod.rs` ≥ 95 % (threshold confirmed 2026-12-12; measured 99.25 %) |
+| B.4 | Frontend: `cd "$FRONTEND_DIR" && pnpm install --frozen-lockfile && pnpm lint && pnpm test && pnpm build` | lint clean; **285 passed (57 files)** (282 / 56 before the 2026-12-14 invite dialog fix); build without budget warnings, initial ≈ 493.5 kB |
 | B.5 | Checklist [§4](./sprint-5-gate-2-checklist.md#4-sam-validate---lint-3-templates): `sam validate --lint` on the 3 templates | each `is a valid SAM Template`, no `E…` |
 | B.6 | Checklist [§5.1](./sprint-5-gate-2-checklist.md#51-arm64-lambdas-8-packages--10-binaries): 8 `cargo lambda build` packages | **10** folders in `target/lambda/`, each `bootstrap` is `ARM aarch64` |
 
@@ -212,7 +212,7 @@ Checklist [§10](./sprint-5-gate-2-checklist.md#10-smoke-tests), in one shell, i
 2. §2 API, §2C Debt Planner, §2D Sprint 5: expected lines are in the checklist §10 table.
 3. Logs, DLQs and the reconciliation sweep (checklist §10 step 5): no `ERROR` lines, every DLQ `0`, sweep `"pending_count":0,"stale_count":0,"failed_payment_ids":[]`.
 4. Browser: [`smoke-tests.md` §3](./smoke-tests.md#checklist) checks **1–9** at `$CLOUDFRONT_URL` (check 9 is the Sprint 5 UI).
-5. Clean up the test users and confirm the app client's auth flows are back to `ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH` (checklist §10 step 7).
+5. Clean up the test users and confirm the app client is back to its template settings with [`smoke-tests.md` "Verify the client after the revert"](./smoke-tests.md#verify-the-client-after-the-revert) (checklist §10 step 7): auth flows `ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH`, `COGNITO` provider, `PreventUserExistenceErrors` `ENABLED`.
 
 ---
 
@@ -238,4 +238,7 @@ Give the results to the agent, or edit the files yourself:
 | `42501 permission denied` in a service log | D.5 grants were not applied, or applied before D.4 |
 | Rate fetch error | runbook [§4.9](./aws-deployment-and-teardown.md#49-exchange-rate-fetcher-operations-exchange_rate_fetcher); the function needs outbound HTTPS to `www.bnm.md` and `api.frankfurter.app` |
 | Sign-in redirect error `redirect_mismatch` | the `core` callback URL does not match the site you opened (0.4, D.9) |
+| Browser calls fail with a CORS error; `OPTIONS` preflight returns `404`; `aws apigatewayv2 get-api` shows `CorsConfiguration: null` | `services-template.yaml` must list `AllowOrigins` items one by one (CloudFront URL, then `Fn::If [IsDev, "http://localhost:4200", !Ref AWS::NoValue]`); a top-level `Fn::If` around the whole list makes SAM drop CORS. Fixed in backend `51cd014`; redeploy `services` |
+| SPA loads unstyled; console shows a CSP violation for an inline script or event handler | the production build must keep `optimization.styles.inlineCritical: false` in `angular.json` (critical-CSS inlining adds an inline `onload` handler that `script-src 'self'` blocks). Fixed in frontend-web `737db2d`; rebuild and upload the SPA |
+| Hosted UI shows `/error`, or sign-in tells which emails have an account | the app client lost settings after an `update-user-pool-client` call; check and repair it with [`smoke-tests.md` "Verify the client after the revert"](./smoke-tests.md#verify-the-client-after-the-revert) (a `core` redeploy without template changes does not repair it) |
 | Ledger status stays `pending` | runbook [§4.8](./aws-deployment-and-teardown.md#48-debt-choreography-dlqs--reconciliation-sweep-operations-ledger_events--debt_events) |

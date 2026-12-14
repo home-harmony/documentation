@@ -76,7 +76,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Expected: no fmt diff; clippy `0 warnings`; tests **580 passed, 0 failed, 68 ignored** (sum over all `test result:` lines), including `spec_traceability`, `module_boundaries` and `event_wire_format`.
+Expected: no fmt diff; clippy `0 warnings`; tests **582 passed, 0 failed, 68 ignored** (580 before the `fx/mod.rs` coverage tests of 2026-12-12) (sum over all `test result:` lines), including `spec_traceability`, `module_boundaries` and `event_wire_format`.
 
 PostgreSQL 16 suites (Docker running; they start their own containers):
 
@@ -315,7 +315,7 @@ Empty database, so in order and in one shell — later sections reuse variables 
    If a `ledger_status` is still `pending`, wait 10 s and repeat that step's `GET`s.
 5. **Logs, DLQs and the sweep** — as [Sprint 4 checklist §8](./sprint-4-gate-2-checklist.md#8-smoke-tests) step 5, with `exchange-rate-fetcher` added to the log loop and `ExchangeRateFetchDeadLetterQueueUrl` to the DLQ loop. Expected: no `ERROR` lines, all DLQs `0`, sweep `"pending_count":0,"stale_count":0,"failed_payment_ids":[]`.
 6. **Browser** — [`smoke-tests.md` §3](./smoke-tests.md#3-browser-checklist-and-running-the-spa-locally) checks 1–9. Check 7 confirms the renamed fields render (`paid_date`, `opened_date`); check 9 covers the Sprint 5 UI (U1–U4b, built after this checklist was first written).
-7. **Clean up** — delete the two Cognito test users and confirm the app client is back to `ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH` ([Sprint 4 checklist §8](./sprint-4-gate-2-checklist.md#8-smoke-tests) step 6).
+7. **Clean up** — delete the two Cognito test users and confirm the app client is back to its template settings with [`smoke-tests.md` "Verify the client after the revert"](./smoke-tests.md#verify-the-client-after-the-revert): `ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH`, the `COGNITO` provider, `PreventUserExistenceErrors` `ENABLED`.
 
 ---
 

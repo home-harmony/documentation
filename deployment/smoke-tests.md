@@ -14,7 +14,12 @@ The production Cognito client enables only `ALLOW_USER_SRP_AUTH` and `ALLOW_REFR
 - **Option A — no client changes (Hosted UI):** create the users (first two commands below), open
   `https://familyledger-<ENV>-<ACCOUNT_ID>.auth.<REGION>.amazoncognito.com/login?client_id=<CLIENT_ID>&response_type=code&scope=openid+email+profile&redirect_uri=http://localhost:4200/auth/callback`,
   sign in, copy `code` from the redirect URL, and exchange it at `…/oauth2/token` (`grant_type=authorization_code`, form-encoded). Use the returned `id_token`. Repeat in a private window for the second user.
-- **Option B — fast CLI flow (dev only):** temporarily enable `ADMIN_USER_PASSWORD_AUTH`, fetch tokens, and **revert immediately**:
+- **Option B — fast CLI flow (dev only):** temporarily enable `ADMIN_USER_PASSWORD_AUTH`, fetch tokens, and **revert immediately**.
+
+> [!WARNING]
+> `update-user-pool-client` resets every setting it is not given to the Cognito default — for example `SupportedIdentityProviders` becomes empty (the Hosted UI then fails with `/error`) and `PreventUserExistenceErrors` becomes `LEGACY` (sign-in then tells which emails have an account). So the steps below save the client's whole configuration first, change only `ExplicitAuthFlows`, and restore the saved file. Never call `update-user-pool-client` with a hand-typed list of flags.
+>
+> A `sam deploy` of `core` does **not** repair this drift when the template is unchanged ("No changes to deploy"). If an earlier version of this step already ran, check the client with the command in [Verify the client](#verify-the-client-after-the-revert) and repair it there.
 
 <details open>
 <summary><strong>PowerShell</strong></summary>
@@ -26,12 +31,25 @@ foreach ($u in "smoke-alice@example.com", "smoke-bob@example.com") {
   aws cognito-idp admin-set-user-password --user-pool-id $USER_POOL_ID --username $u --password $TEST_PASS --permanent --region $REGION
 }
 
-# Temporarily allow ADMIN_USER_PASSWORD_AUTH
-aws cognito-idp update-user-pool-client --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID `
-  --supported-identity-providers COGNITO `
-  --explicit-auth-flows ALLOW_ADMIN_USER_PASSWORD_AUTH ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH `
-  --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile `
-  --callback-urls "$CLOUDFRONT_URL/auth/callback" --logout-urls "$CLOUDFRONT_URL/auth/logout" --region $REGION
+# Save every setting update-user-pool-client accepts, as the client has it now
+$UPDATABLE = "UserPoolId", "ClientId", "ClientName", "RefreshTokenValidity", "AccessTokenValidity", "IdTokenValidity",
+  "TokenValidityUnits", "ReadAttributes", "WriteAttributes", "ExplicitAuthFlows", "SupportedIdentityProviders",
+  "CallbackURLs", "LogoutURLs", "DefaultRedirectURI", "AllowedOAuthFlows", "AllowedOAuthScopes",
+  "AllowedOAuthFlowsUserPoolClient", "AnalyticsConfiguration", "PreventUserExistenceErrors", "EnableTokenRevocation",
+  "EnablePropagateAdditionalUserContextData", "AuthSessionValidity", "RefreshTokenRotation"
+$CLIENT = (aws cognito-idp describe-user-pool-client --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID --region $REGION | ConvertFrom-Json).UserPoolClient
+$SAVED = $CLIENT | Select-Object -Property ($UPDATABLE | Where-Object { $null -ne $CLIENT.$_ })
+# Never save the admin flow: a run that stopped before its revert must not make it permanent
+$SAVED.ExplicitAuthFlows = @($SAVED.ExplicitAuthFlows | Where-Object { $_ -ne "ALLOW_ADMIN_USER_PASSWORD_AUTH" })
+$SAVED_FILE = Join-Path ([IO.Path]::GetTempPath()) "familyledger-client-saved.json"
+$ADMIN_FILE = Join-Path ([IO.Path]::GetTempPath()) "familyledger-client-admin.json"
+$SAVED | ConvertTo-Json -Depth 5 | Set-Content $SAVED_FILE
+
+# Temporarily allow ADMIN_USER_PASSWORD_AUTH (only ExplicitAuthFlows changes)
+$ADMIN = $SAVED.PSObject.Copy()
+$ADMIN.ExplicitAuthFlows = @($SAVED.ExplicitAuthFlows) + "ALLOW_ADMIN_USER_PASSWORD_AUTH"
+$ADMIN | ConvertTo-Json -Depth 5 | Set-Content $ADMIN_FILE
+aws cognito-idp update-user-pool-client --cli-input-json "file://$ADMIN_FILE" --region $REGION
 
 function Get-IdToken($user) {
   aws cognito-idp admin-initiate-auth --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID `
@@ -41,12 +59,9 @@ function Get-IdToken($user) {
 $ALICE_TOKEN = Get-IdToken "smoke-alice@example.com"
 $BOB_TOKEN   = Get-IdToken "smoke-bob@example.com"
 
-# Revert to production auth flows
-aws cognito-idp update-user-pool-client --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID `
-  --supported-identity-providers COGNITO `
-  --explicit-auth-flows ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH `
-  --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile `
-  --callback-urls "$CLOUDFRONT_URL/auth/callback" --logout-urls "$CLOUDFRONT_URL/auth/logout" --region $REGION
+# Revert: restore the saved settings exactly
+aws cognito-idp update-user-pool-client --cli-input-json "file://$SAVED_FILE" --region $REGION
+Remove-Item $SAVED_FILE, $ADMIN_FILE
 ```
 
 </details>
@@ -63,12 +78,22 @@ for u in smoke-alice@example.com smoke-bob@example.com; do
     --password "$TEST_PASS" --permanent --region "$REGION"
 done
 
-# Temporarily allow ADMIN_USER_PASSWORD_AUTH
-aws cognito-idp update-user-pool-client --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
-  --supported-identity-providers COGNITO \
-  --explicit-auth-flows ALLOW_ADMIN_USER_PASSWORD_AUTH ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH \
-  --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile \
-  --callback-urls "$CLOUDFRONT_URL/auth/callback" --logout-urls "$CLOUDFRONT_URL/auth/logout" --region "$REGION"
+# Save every setting update-user-pool-client accepts, as the client has it now
+SAVED_FILE="$(mktemp)"; ADMIN_FILE="$(mktemp)"
+aws cognito-idp describe-user-pool-client --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
+  --region "$REGION" --query UserPoolClient --output json \
+| jq '{UserPoolId, ClientId, ClientName, RefreshTokenValidity, AccessTokenValidity, IdTokenValidity,
+       TokenValidityUnits, ReadAttributes, WriteAttributes, ExplicitAuthFlows, SupportedIdentityProviders,
+       CallbackURLs, LogoutURLs, DefaultRedirectURI, AllowedOAuthFlows, AllowedOAuthScopes,
+       AllowedOAuthFlowsUserPoolClient, AnalyticsConfiguration, PreventUserExistenceErrors, EnableTokenRevocation,
+       EnablePropagateAdditionalUserContextData, AuthSessionValidity, RefreshTokenRotation}
+      | with_entries(select(.value != null))
+      | .ExplicitAuthFlows = ((.ExplicitAuthFlows // []) - ["ALLOW_ADMIN_USER_PASSWORD_AUTH"])' > "$SAVED_FILE"
+# (the admin flow is never saved: a run that stopped before its revert must not make it permanent)
+
+# Temporarily allow ADMIN_USER_PASSWORD_AUTH (only ExplicitAuthFlows changes)
+jq '.ExplicitAuthFlows += ["ALLOW_ADMIN_USER_PASSWORD_AUTH"]' "$SAVED_FILE" > "$ADMIN_FILE"
+aws cognito-idp update-user-pool-client --cli-input-json "file://$ADMIN_FILE" --region "$REGION"
 
 get_id_token() {
   aws cognito-idp admin-initiate-auth --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
@@ -78,17 +103,86 @@ get_id_token() {
 export ALICE_TOKEN="$(get_id_token smoke-alice@example.com)"
 export BOB_TOKEN="$(get_id_token smoke-bob@example.com)"
 
-# Revert to production auth flows
-aws cognito-idp update-user-pool-client --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
-  --supported-identity-providers COGNITO \
-  --explicit-auth-flows ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH \
-  --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile \
-  --callback-urls "$CLOUDFRONT_URL/auth/callback" --logout-urls "$CLOUDFRONT_URL/auth/logout" --region "$REGION"
+# Revert: restore the saved settings exactly
+aws cognito-idp update-user-pool-client --cli-input-json "file://$SAVED_FILE" --region "$REGION"
+rm -f "$SAVED_FILE" "$ADMIN_FILE"
 ```
 
 </details>
 
 When finished, delete the test users (`aws cognito-idp admin-delete-user --user-pool-id <pool> --username <user> --region <region>`).
+
+### Verify the client after the revert
+
+The client must match the `FamilyLedgerWebAppClient` resource in `backend/infrastructure/sam/template.yaml`: `ExplicitAuthFlows` = `ALLOW_USER_SRP_AUTH`, `ALLOW_REFRESH_TOKEN_AUTH` (no `ALLOW_ADMIN_USER_PASSWORD_AUTH`); `SupportedIdentityProviders` includes `COGNITO` (plus the Google provider when it is configured); `PreventUserExistenceErrors` = `ENABLED`; `EnableTokenRevocation` = `true`; the callback and logout URLs you deployed `core` with.
+
+One line, the same in PowerShell (with `$USER_POOL_ID`, `$CLIENT_ID`, `$REGION`) and Bash / Zsh (quote the variables there):
+
+```bash
+aws cognito-idp describe-user-pool-client --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID --region $REGION --query "UserPoolClient.{flows:ExplicitAuthFlows,idps:SupportedIdentityProviders,existence:PreventUserExistenceErrors,revocation:EnableTokenRevocation,callbacks:CallbackURLs,logouts:LogoutURLs}"
+```
+
+**Repair** a client that an earlier version of this step changed (`PreventUserExistenceErrors` = `LEGACY`, an empty `SupportedIdentityProviders`, the admin flow left on, or callback URLs forced to CloudFront): the block saves the client, sets those values back to what `core` was deployed with (the callback and logout URLs come from the `core` stack's `CognitoCallbackUrl` / `CognitoLogoutUrl` parameters), and applies it. Each block stands alone; it needs the session variables `ENV`, `REGION`, `USER_POOL_ID`, `CLIENT_ID`.
+
+<details open>
+<summary><strong>PowerShell</strong></summary>
+
+```powershell
+$UPDATABLE = "UserPoolId", "ClientId", "ClientName", "RefreshTokenValidity", "AccessTokenValidity", "IdTokenValidity",
+  "TokenValidityUnits", "ReadAttributes", "WriteAttributes", "ExplicitAuthFlows", "SupportedIdentityProviders",
+  "CallbackURLs", "LogoutURLs", "DefaultRedirectURI", "AllowedOAuthFlows", "AllowedOAuthScopes",
+  "AllowedOAuthFlowsUserPoolClient", "AnalyticsConfiguration", "PreventUserExistenceErrors", "EnableTokenRevocation",
+  "EnablePropagateAdditionalUserContextData", "AuthSessionValidity", "RefreshTokenRotation"
+$CLIENT = (aws cognito-idp describe-user-pool-client --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID --region $REGION | ConvertFrom-Json).UserPoolClient
+$FIXED = $CLIENT | Select-Object -Property ($UPDATABLE | Where-Object { $null -ne $CLIENT.$_ })
+$CORE_PARAMS = (aws cloudformation describe-stacks --stack-name "familyledger-core-$ENV" --region $REGION | ConvertFrom-Json).Stacks[0].Parameters
+$CALLBACK = ($CORE_PARAMS | Where-Object ParameterKey -eq "CognitoCallbackUrl").ParameterValue
+$LOGOUT   = ($CORE_PARAMS | Where-Object ParameterKey -eq "CognitoLogoutUrl").ParameterValue
+$IDPS = @(@($CLIENT.SupportedIdentityProviders) + "COGNITO" | Where-Object { $_ } | Select-Object -Unique)
+$FIXED | Add-Member -Force -NotePropertyName PreventUserExistenceErrors -NotePropertyValue "ENABLED"
+$FIXED | Add-Member -Force -NotePropertyName EnableTokenRevocation -NotePropertyValue $true
+$FIXED | Add-Member -Force -NotePropertyName SupportedIdentityProviders -NotePropertyValue $IDPS
+$FIXED | Add-Member -Force -NotePropertyName ExplicitAuthFlows -NotePropertyValue @("ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH")
+$FIXED | Add-Member -Force -NotePropertyName CallbackURLs -NotePropertyValue @($CALLBACK)
+$FIXED | Add-Member -Force -NotePropertyName LogoutURLs -NotePropertyValue @($LOGOUT)
+$FIX_FILE = Join-Path ([IO.Path]::GetTempPath()) "familyledger-client-fixed.json"
+$FIXED | ConvertTo-Json -Depth 5 | Set-Content $FIX_FILE
+aws cognito-idp update-user-pool-client --cli-input-json "file://$FIX_FILE" --region $REGION
+Remove-Item $FIX_FILE
+```
+
+</details>
+
+<details>
+<summary><strong>Bash / Zsh</strong></summary>
+
+```bash
+core_param() {
+  aws cloudformation describe-stacks --stack-name "familyledger-core-$ENV" --region "$REGION" \
+    --query "Stacks[0].Parameters[?ParameterKey=='$1'].ParameterValue" --output text
+}
+CALLBACK="$(core_param CognitoCallbackUrl)"; LOGOUT="$(core_param CognitoLogoutUrl)"
+FIX_FILE="$(mktemp)"
+aws cognito-idp describe-user-pool-client --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
+  --region "$REGION" --query UserPoolClient --output json \
+| jq --arg callback "$CALLBACK" --arg logout "$LOGOUT" \
+  '{UserPoolId, ClientId, ClientName, RefreshTokenValidity, AccessTokenValidity, IdTokenValidity,
+    TokenValidityUnits, ReadAttributes, WriteAttributes, ExplicitAuthFlows, SupportedIdentityProviders,
+    CallbackURLs, LogoutURLs, DefaultRedirectURI, AllowedOAuthFlows, AllowedOAuthScopes,
+    AllowedOAuthFlowsUserPoolClient, AnalyticsConfiguration, PreventUserExistenceErrors, EnableTokenRevocation,
+    EnablePropagateAdditionalUserContextData, AuthSessionValidity, RefreshTokenRotation}
+   | with_entries(select(.value != null))
+   | .PreventUserExistenceErrors = "ENABLED" | .EnableTokenRevocation = true
+   | .SupportedIdentityProviders = ((.SupportedIdentityProviders // []) + ["COGNITO"] | unique)
+   | .ExplicitAuthFlows = ["ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
+   | .CallbackURLs = [$callback] | .LogoutURLs = [$logout]' > "$FIX_FILE"
+aws cognito-idp update-user-pool-client --cli-input-json "file://$FIX_FILE" --region "$REGION"
+rm -f "$FIX_FILE"
+```
+
+</details>
+
+Then run the verify command again.
 
 ---
 
