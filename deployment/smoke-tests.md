@@ -1,6 +1,6 @@
 # Live Smoke Tests — FamilyLedger on AWS
 
-Run these after a [first deployment](./aws-deployment-and-teardown.md#3-clean-end-to-end-bootstrap-from-zero-to-working-system), after an [upgrade](./aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-23-environment-to-sprint-4), or any time you want to prove a live `dev` environment works end to end. They need the session variables from the main runbook (`ENV`, `REGION`, `ACCOUNT_ID`, `USER_POOL_ID`, `CLIENT_ID`, `API_URL`, `CLOUDFRONT_URL`) — [Step 7](./aws-deployment-and-teardown.md#step-7-synchronize-all-3-stack-outputs-to-backendenvenv--smoke-check) shows how to load them. Every section has **PowerShell 7+** and **Bash / Zsh** versions (Bash needs `curl` and `jq`).
+Run these after a [first deployment](./aws-deployment-and-teardown.md#3-clean-end-to-end-bootstrap-from-zero-to-working-system), after an [upgrade](./aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-23-environment-to-sprint-4), or any time you want to prove a live `dev` environment works end to end. They need the session variables from the main runbook (`ENV`, `REGION`, `ACCOUNT_ID`, `USER_POOL_ID`, `CLIENT_ID`, `API_URL`, `CLOUDFRONT_URL`) — [Step 7](./aws-deployment-and-teardown.md#step-7-synchronize-all-3-stack-outputs-to-backendenvenv--smoke-check) shows how to load them, or load them all at once with `source documentation/deployment/scripts/bash/env.sh` (PowerShell: `. documentation/deployment/scripts/powershell/env.ps1`, see [`scripts/`](./scripts/README.md)). Every section has **PowerShell 7+** and **Bash / Zsh** versions (Bash needs `curl` and `jq`).
 
 > [!IMPORTANT]
 > **Send the Cognito `IdToken`, not the `AccessToken`.** `FamilyLedgerApi` validates `aud = CognitoWebAppClientId`, which Cognito puts only in the ID token (with `email_verified = true`). An access token fails at API Gateway with `401 Unauthorized`.
@@ -14,7 +14,12 @@ The production Cognito client enables only `ALLOW_USER_SRP_AUTH` and `ALLOW_REFR
 - **Option A — no client changes (Hosted UI):** create the users (first two commands below), open
   `https://familyledger-<ENV>-<ACCOUNT_ID>.auth.<REGION>.amazoncognito.com/login?client_id=<CLIENT_ID>&response_type=code&scope=openid+email+profile&redirect_uri=http://localhost:4200/auth/callback`,
   sign in, copy `code` from the redirect URL, and exchange it at `…/oauth2/token` (`grant_type=authorization_code`, form-encoded). Use the returned `id_token`. Repeat in a private window for the second user.
-- **Option B — fast CLI flow (dev only):** temporarily enable `ADMIN_USER_PASSWORD_AUTH`, fetch tokens, and **revert immediately**:
+- **Option B — fast CLI flow (dev only):** temporarily enable `ADMIN_USER_PASSWORD_AUTH`, fetch tokens, and **revert immediately**.
+
+> [!WARNING]
+> `update-user-pool-client` resets every setting it is not given to the Cognito default — for example `SupportedIdentityProviders` becomes empty (the Hosted UI then fails with `/error`) and `PreventUserExistenceErrors` becomes `LEGACY` (sign-in then tells which emails have an account). So the steps below save the client's whole configuration first, change only `ExplicitAuthFlows`, and restore the saved file. Never call `update-user-pool-client` with a hand-typed list of flags.
+>
+> A `sam deploy` of `core` does **not** repair this drift when the template is unchanged ("No changes to deploy"). If an earlier version of this step already ran, check the client with the command in [Verify the client](#verify-the-client-after-the-revert) and repair it there.
 
 <details open>
 <summary><strong>PowerShell</strong></summary>
@@ -26,11 +31,25 @@ foreach ($u in "smoke-alice@example.com", "smoke-bob@example.com") {
   aws cognito-idp admin-set-user-password --user-pool-id $USER_POOL_ID --username $u --password $TEST_PASS --permanent --region $REGION
 }
 
-# Temporarily allow ADMIN_USER_PASSWORD_AUTH
-aws cognito-idp update-user-pool-client --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID `
-  --explicit-auth-flows ALLOW_ADMIN_USER_PASSWORD_AUTH ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH `
-  --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile `
-  --callback-urls "http://localhost:4200/auth/callback" --logout-urls "http://localhost:4200/auth/logout" --region $REGION
+# Save every setting update-user-pool-client accepts, as the client has it now
+$UPDATABLE = "UserPoolId", "ClientId", "ClientName", "RefreshTokenValidity", "AccessTokenValidity", "IdTokenValidity",
+  "TokenValidityUnits", "ReadAttributes", "WriteAttributes", "ExplicitAuthFlows", "SupportedIdentityProviders",
+  "CallbackURLs", "LogoutURLs", "DefaultRedirectURI", "AllowedOAuthFlows", "AllowedOAuthScopes",
+  "AllowedOAuthFlowsUserPoolClient", "AnalyticsConfiguration", "PreventUserExistenceErrors", "EnableTokenRevocation",
+  "EnablePropagateAdditionalUserContextData", "AuthSessionValidity", "RefreshTokenRotation"
+$CLIENT = (aws cognito-idp describe-user-pool-client --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID --region $REGION | ConvertFrom-Json).UserPoolClient
+$SAVED = $CLIENT | Select-Object -Property ($UPDATABLE | Where-Object { $null -ne $CLIENT.$_ })
+# Never save the admin flow: a run that stopped before its revert must not make it permanent
+$SAVED.ExplicitAuthFlows = @($SAVED.ExplicitAuthFlows | Where-Object { $_ -ne "ALLOW_ADMIN_USER_PASSWORD_AUTH" })
+$SAVED_FILE = Join-Path ([IO.Path]::GetTempPath()) "familyledger-client-saved.json"
+$ADMIN_FILE = Join-Path ([IO.Path]::GetTempPath()) "familyledger-client-admin.json"
+$SAVED | ConvertTo-Json -Depth 5 | Set-Content $SAVED_FILE
+
+# Temporarily allow ADMIN_USER_PASSWORD_AUTH (only ExplicitAuthFlows changes)
+$ADMIN = $SAVED.PSObject.Copy()
+$ADMIN.ExplicitAuthFlows = @($SAVED.ExplicitAuthFlows) + "ALLOW_ADMIN_USER_PASSWORD_AUTH"
+$ADMIN | ConvertTo-Json -Depth 5 | Set-Content $ADMIN_FILE
+aws cognito-idp update-user-pool-client --cli-input-json "file://$ADMIN_FILE" --region $REGION
 
 function Get-IdToken($user) {
   aws cognito-idp admin-initiate-auth --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID `
@@ -40,11 +59,9 @@ function Get-IdToken($user) {
 $ALICE_TOKEN = Get-IdToken "smoke-alice@example.com"
 $BOB_TOKEN   = Get-IdToken "smoke-bob@example.com"
 
-# Revert to production auth flows
-aws cognito-idp update-user-pool-client --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID `
-  --explicit-auth-flows ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH `
-  --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile `
-  --callback-urls "http://localhost:4200/auth/callback" --logout-urls "http://localhost:4200/auth/logout" --region $REGION
+# Revert: restore the saved settings exactly
+aws cognito-idp update-user-pool-client --cli-input-json "file://$SAVED_FILE" --region $REGION
+Remove-Item $SAVED_FILE, $ADMIN_FILE
 ```
 
 </details>
@@ -61,11 +78,22 @@ for u in smoke-alice@example.com smoke-bob@example.com; do
     --password "$TEST_PASS" --permanent --region "$REGION"
 done
 
-# Temporarily allow ADMIN_USER_PASSWORD_AUTH
-aws cognito-idp update-user-pool-client --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
-  --explicit-auth-flows ALLOW_ADMIN_USER_PASSWORD_AUTH ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH \
-  --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile \
-  --callback-urls "http://localhost:4200/auth/callback" --logout-urls "http://localhost:4200/auth/logout" --region "$REGION"
+# Save every setting update-user-pool-client accepts, as the client has it now
+SAVED_FILE="$(mktemp)"; ADMIN_FILE="$(mktemp)"
+aws cognito-idp describe-user-pool-client --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
+  --region "$REGION" --query UserPoolClient --output json \
+| jq '{UserPoolId, ClientId, ClientName, RefreshTokenValidity, AccessTokenValidity, IdTokenValidity,
+       TokenValidityUnits, ReadAttributes, WriteAttributes, ExplicitAuthFlows, SupportedIdentityProviders,
+       CallbackURLs, LogoutURLs, DefaultRedirectURI, AllowedOAuthFlows, AllowedOAuthScopes,
+       AllowedOAuthFlowsUserPoolClient, AnalyticsConfiguration, PreventUserExistenceErrors, EnableTokenRevocation,
+       EnablePropagateAdditionalUserContextData, AuthSessionValidity, RefreshTokenRotation}
+      | with_entries(select(.value != null))
+      | .ExplicitAuthFlows = ((.ExplicitAuthFlows // []) - ["ALLOW_ADMIN_USER_PASSWORD_AUTH"])' > "$SAVED_FILE"
+# (the admin flow is never saved: a run that stopped before its revert must not make it permanent)
+
+# Temporarily allow ADMIN_USER_PASSWORD_AUTH (only ExplicitAuthFlows changes)
+jq '.ExplicitAuthFlows += ["ALLOW_ADMIN_USER_PASSWORD_AUTH"]' "$SAVED_FILE" > "$ADMIN_FILE"
+aws cognito-idp update-user-pool-client --cli-input-json "file://$ADMIN_FILE" --region "$REGION"
 
 get_id_token() {
   aws cognito-idp admin-initiate-auth --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
@@ -75,16 +103,88 @@ get_id_token() {
 export ALICE_TOKEN="$(get_id_token smoke-alice@example.com)"
 export BOB_TOKEN="$(get_id_token smoke-bob@example.com)"
 
-# Revert to production auth flows
-aws cognito-idp update-user-pool-client --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
-  --explicit-auth-flows ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH \
-  --allowed-o-auth-flows code --allowed-o-auth-flows-user-pool-client --allowed-o-auth-scopes openid email profile \
-  --callback-urls "http://localhost:4200/auth/callback" --logout-urls "http://localhost:4200/auth/logout" --region "$REGION"
+# Revert: restore the saved settings exactly
+aws cognito-idp update-user-pool-client --cli-input-json "file://$SAVED_FILE" --region "$REGION"
+rm -f "$SAVED_FILE" "$ADMIN_FILE"
 ```
 
 </details>
 
 When finished, delete the test users (`aws cognito-idp admin-delete-user --user-pool-id <pool> --username <user> --region <region>`).
+
+### Verify the client after the revert
+
+Scripted: `documentation/deployment/scripts/bash/cognito-client.sh verify` (or `repair`, or `delete-test-users`); PowerShell: `cognito-client.ps1` with the same actions. See [`scripts/`](./scripts/README.md). The commands below do the same by hand.
+
+The client must match the `FamilyLedgerWebAppClient` resource in `backend/infrastructure/sam/template.yaml`: `ExplicitAuthFlows` = `ALLOW_USER_SRP_AUTH`, `ALLOW_REFRESH_TOKEN_AUTH` (no `ALLOW_ADMIN_USER_PASSWORD_AUTH`); `SupportedIdentityProviders` includes `COGNITO` (plus the Google provider when it is configured); `PreventUserExistenceErrors` = `ENABLED`; `EnableTokenRevocation` = `true`; the callback and logout URLs you deployed `core` with.
+
+One line, the same in PowerShell (with `$USER_POOL_ID`, `$CLIENT_ID`, `$REGION`) and Bash / Zsh (quote the variables there):
+
+```bash
+aws cognito-idp describe-user-pool-client --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID --region $REGION --query "UserPoolClient.{flows:ExplicitAuthFlows,idps:SupportedIdentityProviders,existence:PreventUserExistenceErrors,revocation:EnableTokenRevocation,callbacks:CallbackURLs,logouts:LogoutURLs}"
+```
+
+**Repair** a client that an earlier version of this step changed (`PreventUserExistenceErrors` = `LEGACY`, an empty `SupportedIdentityProviders`, the admin flow left on, or callback URLs forced to CloudFront): the block saves the client, sets those values back to what `core` was deployed with (the callback and logout URLs come from the `core` stack's `CognitoCallbackUrl` / `CognitoLogoutUrl` parameters), and applies it. Each block stands alone; it needs the session variables `ENV`, `REGION`, `USER_POOL_ID`, `CLIENT_ID`.
+
+<details open>
+<summary><strong>PowerShell</strong></summary>
+
+```powershell
+$UPDATABLE = "UserPoolId", "ClientId", "ClientName", "RefreshTokenValidity", "AccessTokenValidity", "IdTokenValidity",
+  "TokenValidityUnits", "ReadAttributes", "WriteAttributes", "ExplicitAuthFlows", "SupportedIdentityProviders",
+  "CallbackURLs", "LogoutURLs", "DefaultRedirectURI", "AllowedOAuthFlows", "AllowedOAuthScopes",
+  "AllowedOAuthFlowsUserPoolClient", "AnalyticsConfiguration", "PreventUserExistenceErrors", "EnableTokenRevocation",
+  "EnablePropagateAdditionalUserContextData", "AuthSessionValidity", "RefreshTokenRotation"
+$CLIENT = (aws cognito-idp describe-user-pool-client --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID --region $REGION | ConvertFrom-Json).UserPoolClient
+$FIXED = $CLIENT | Select-Object -Property ($UPDATABLE | Where-Object { $null -ne $CLIENT.$_ })
+$CORE_PARAMS = (aws cloudformation describe-stacks --stack-name "familyledger-core-$ENV" --region $REGION | ConvertFrom-Json).Stacks[0].Parameters
+$CALLBACK = ($CORE_PARAMS | Where-Object ParameterKey -eq "CognitoCallbackUrl").ParameterValue
+$LOGOUT   = ($CORE_PARAMS | Where-Object ParameterKey -eq "CognitoLogoutUrl").ParameterValue
+$IDPS = @(@($CLIENT.SupportedIdentityProviders) + "COGNITO" | Where-Object { $_ } | Select-Object -Unique)
+$FIXED | Add-Member -Force -NotePropertyName PreventUserExistenceErrors -NotePropertyValue "ENABLED"
+$FIXED | Add-Member -Force -NotePropertyName EnableTokenRevocation -NotePropertyValue $true
+$FIXED | Add-Member -Force -NotePropertyName SupportedIdentityProviders -NotePropertyValue $IDPS
+$FIXED | Add-Member -Force -NotePropertyName ExplicitAuthFlows -NotePropertyValue @("ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH")
+$FIXED | Add-Member -Force -NotePropertyName CallbackURLs -NotePropertyValue @($CALLBACK)
+$FIXED | Add-Member -Force -NotePropertyName LogoutURLs -NotePropertyValue @($LOGOUT)
+$FIX_FILE = Join-Path ([IO.Path]::GetTempPath()) "familyledger-client-fixed.json"
+$FIXED | ConvertTo-Json -Depth 5 | Set-Content $FIX_FILE
+aws cognito-idp update-user-pool-client --cli-input-json "file://$FIX_FILE" --region $REGION
+Remove-Item $FIX_FILE
+```
+
+</details>
+
+<details>
+<summary><strong>Bash / Zsh</strong></summary>
+
+```bash
+core_param() {
+  aws cloudformation describe-stacks --stack-name "familyledger-core-$ENV" --region "$REGION" \
+    --query "Stacks[0].Parameters[?ParameterKey=='$1'].ParameterValue" --output text
+}
+CALLBACK="$(core_param CognitoCallbackUrl)"; LOGOUT="$(core_param CognitoLogoutUrl)"
+FIX_FILE="$(mktemp)"
+aws cognito-idp describe-user-pool-client --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
+  --region "$REGION" --query UserPoolClient --output json \
+| jq --arg callback "$CALLBACK" --arg logout "$LOGOUT" \
+  '{UserPoolId, ClientId, ClientName, RefreshTokenValidity, AccessTokenValidity, IdTokenValidity,
+    TokenValidityUnits, ReadAttributes, WriteAttributes, ExplicitAuthFlows, SupportedIdentityProviders,
+    CallbackURLs, LogoutURLs, DefaultRedirectURI, AllowedOAuthFlows, AllowedOAuthScopes,
+    AllowedOAuthFlowsUserPoolClient, AnalyticsConfiguration, PreventUserExistenceErrors, EnableTokenRevocation,
+    EnablePropagateAdditionalUserContextData, AuthSessionValidity, RefreshTokenRotation}
+   | with_entries(select(.value != null))
+   | .PreventUserExistenceErrors = "ENABLED" | .EnableTokenRevocation = true
+   | .SupportedIdentityProviders = ((.SupportedIdentityProviders // []) + ["COGNITO"] | unique)
+   | .ExplicitAuthFlows = ["ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
+   | .CallbackURLs = [$callback] | .LogoutURLs = [$logout]' > "$FIX_FILE"
+aws cognito-idp update-user-pool-client --cli-input-json "file://$FIX_FILE" --region "$REGION"
+rm -f "$FIX_FILE"
+```
+
+</details>
+
+Then run the verify command again.
 
 ---
 
@@ -306,7 +406,7 @@ $loanCreate = Invoke-FlApi POST "/loans" -Token $ALICE_TOKEN -FamilyId $FAMILY_I
     current_balance = @{ amount = "1000.00"; currency = "USD" }
     annual_interest_rate_percent = "12.00"
     monthly_payment = @{ amount = "250.00"; currency = "USD" }
-    next_payment_date = $today; opened_at = $today
+    next_payment_date = $today; opened_date = $today
 }
 $LOAN_ID = $loanCreate.Body.id
 $loanGet = Invoke-FlApi GET "/loans/$LOAN_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
@@ -318,7 +418,7 @@ $payBody = @{
     principal_portion = @{ amount = "240.00"; currency = "USD" }
     interest_portion = @{ amount = "10.00"; currency = "USD" }
     purpose = "installment"   # required (IMP-4); an installment moves next_payment_date one period
-    paid_at = $today; source_account_id = $ACC_ID; idempotency_key = [guid]::NewGuid().Guid
+    paid_date = $today; source_account_id = $ACC_ID; idempotency_key = [guid]::NewGuid().Guid
 }
 $pay1 = Invoke-FlApi POST "/loans/$LOAN_ID/payments" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $payBody
 $PAY_ID = $pay1.Body.id
@@ -364,7 +464,7 @@ LOAN_BODY="$(jq -nc --arg k "$MORTGAGE_ID" --arg d "$TODAY" \
   '{name:"Smoke Mortgage", lender:"Demo Bank", loan_kind_id:$k,
     principal:{amount:"10000.00",currency:"USD"}, current_balance:{amount:"1000.00",currency:"USD"},
     annual_interest_rate_percent:"12.00", monthly_payment:{amount:"250.00",currency:"USD"},
-    next_payment_date:$d, opened_at:$d}')"
+    next_payment_date:$d, opened_date:$d}')"
 fl_api POST /loans "$A" "$FAMILY_ID" "$LOAN_BODY"; S1=$STATUS; LOAN_ID="$(jq -r .id <<<"$BODY")"
 fl_api GET "/loans/$LOAN_ID" "$A" "$FAMILY_ID"
 echo "2. loan create=$S1 get=$STATUS source=$(jq -r .balance_source <<<"$BODY") due_day=$(jq -r .payment_due_day <<<"$BODY") suggested_interest=$(jq -r .suggested_next_payment.interest_portion.amount <<<"$BODY")"
@@ -373,7 +473,7 @@ echo "2. loan create=$S1 get=$STATUS source=$(jq -r .balance_source <<<"$BODY") 
 PAY_BODY="$(jq -nc --arg acc "$ACC_ID" --arg d "$TODAY" --arg key "$(uuid)" \
   '{amount:{amount:"250.00",currency:"USD"}, principal_portion:{amount:"240.00",currency:"USD"},
     interest_portion:{amount:"10.00",currency:"USD"}, purpose:"installment",
-    paid_at:$d, source_account_id:$acc, idempotency_key:$key}')"   # purpose is required (IMP-4)
+    paid_date:$d, source_account_id:$acc, idempotency_key:$key}')"   # purpose is required (IMP-4)
 fl_api POST "/loans/$LOAN_ID/payments" "$A" "$FAMILY_ID" "$PAY_BODY"; S1=$STATUS; PAY_ID="$(jq -r .id <<<"$BODY")"; RBAL="$(jq -r .remaining_balance.amount <<<"$BODY")"
 fl_api POST "/loans/$LOAN_ID/payments" "$A" "$FAMILY_ID" "$PAY_BODY"; S2=$STATUS; SAME="$([ "$(jq -r .id <<<"$BODY")" = "$PAY_ID" ] && echo true || echo false)"
 echo "3. pay=$S1 replay=$S2 same_id=$SAME loan_bal=$RBAL"
@@ -407,6 +507,181 @@ aws logs tail "/aws/lambda/familyledger-ledger-events-${ENV}"        --since 10m
 aws logs tail "/aws/lambda/familyledger-debt-events-${ENV}"          --since 10m --region "$REGION"
 aws lambda invoke --function-name "familyledger-debt-events-${ENV}" --region "$REGION" \
   --cli-binary-format raw-in-base64-out --payload '{"job":"reconciliation_sweep"}' /dev/stdout
+```
+
+### 2D. Sprint 5: FX rates, credit-card linking, stored plans, cross-currency payments
+
+Exercises `GET /exchange-rates` (`FX-07`), registering a credit-card loan linked to a card with its derived balance (`LN-57`, `LN-25`) and a payment into the card (`LN-26`, `LD-33` (c)), stored plans with `is_stale` (`LN-52..54`), and a cross-currency payment from an `MDL` account with its dual-amount ledger row and reversal (`LN-55..56`, `LD-33` (b), `LD-31`). Run after §2C in the same shell: reuses `$FAMILY_ID`, `$ACC_ID` (`USD`, balance `1000.00`), `$LOAN_ID` (`Smoke Mortgage`, `USD`, balance `1000.00` after the §2C reversal) and `$GROCERIES_ID`. **Run the exchange-rate fetch first** ([runbook §4.9](./aws-deployment-and-teardown.md#49-exchange-rate-fetcher-operations-exchange_rate_fetcher)); without rates step 1 returns `422`. The `source_amount` of step 5 is a fixed `4400.00 MDL`, not computed from the fetched rate: the API stores what the payer states (`LN-55`).
+
+<details open>
+<summary><strong>PowerShell</strong></summary>
+
+```powershell
+# 1. GET /exchange-rates -> direct BNM and ECB rows; an unknown pair -> 422
+$r1 = Invoke-FlApi GET "/exchange-rates?base_currency=MDL&quote_currency=USD" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$r2 = Invoke-FlApi GET "/exchange-rates?base_currency=USD&quote_currency=EUR" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$r3 = Invoke-FlApi GET "/exchange-rates?base_currency=USD&quote_currency=AAA" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"1. fx mdl_usd=$($r1.Status) provider=$($r1.Body.provider) derived=$($r1.Body.is_derived) rate=$($r1.Body.rate) date=$($r1.Body.rate_date) | usd_eur=$($r2.Status) provider=$($r2.Body.provider) | bad_pair=$($r3.Status) $($r3.Body.code)"
+
+# 2. Credit card with 300.00 spending; credit-card loan registered and linked in one step -> balance derived from the card
+$today = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
+$card = Invoke-FlApi POST "/accounts" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{ name = "Smoke Card"; kind = "credit_card"; currency = "USD"; opening_balance = "0.00"; included_in_budget = $true }
+$CARD_ID = $card.Body.id
+$spend = Invoke-FlApi POST "/transactions" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    kind = "expense"; amount = @{ amount = "300.00"; currency = "USD" }; source_account_id = $CARD_ID; category_id = $GROCERIES_ID
+    description = "Card spending"; occurred_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"); idempotency_key = [guid]::NewGuid().Guid
+}
+$kinds = Invoke-FlApi GET "/loan-kinds" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$CC_KIND_ID = ($kinds.Body.items | Where-Object { $_.code -eq "credit_card" -and $_.is_system }).id
+$cardLoan = Invoke-FlApi POST "/loans" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    name = "Smoke Card Loan"; loan_kind_id = $CC_KIND_ID; linked_account_id = $CARD_ID
+    principal = @{ amount = "300.00"; currency = "USD" }; annual_interest_rate_percent = "24.00"
+    monthly_payment = @{ amount = "50.00"; currency = "USD" }; next_payment_date = $today; opened_date = $today
+}
+$CARD_LOAN_ID = $cardLoan.Body.id
+"2. card loan card=$($card.Status) spend=$($spend.Status) loan=$($cardLoan.Status) source=$($cardLoan.Body.balance_source) linked=$($cardLoan.Body.linked_account_id -eq $CARD_ID) bal=$($cardLoan.Body.current_balance.amount)"
+
+# 3. Payment on the linked loan goes into the card (principal only)
+$cardPay = Invoke-FlApi POST "/loans/$CARD_LOAN_ID/payments" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    amount = @{ amount = "100.00"; currency = "USD" }; principal_portion = @{ amount = "100.00"; currency = "USD" }
+    interest_portion = @{ amount = "0.00"; currency = "USD" }; purpose = "extra"
+    paid_date = $today; source_account_id = $ACC_ID; idempotency_key = [guid]::NewGuid().Guid
+}
+Start-Sleep -Seconds 5
+$cardPays = Invoke-FlApi GET "/loans/$CARD_LOAN_ID/payments" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$cardAcc = Invoke-FlApi GET "/accounts/$CARD_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$cardLoanGet = Invoke-FlApi GET "/loans/$CARD_LOAN_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$acc = Invoke-FlApi GET "/accounts/$ACC_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"3. linked pay=$($cardPay.Status) dest_is_card=$($cardPay.Body.destination_account_id -eq $CARD_ID) ledger_status=$($cardPays.Body.items[0].ledger_status) card_bal=$($cardAcc.Body.current_balance.amount) loan_bal=$($cardLoanGet.Body.current_balance.amount) acc_bal=$($acc.Body.current_balance.amount)"
+
+# 4. Stored plan: generate stores it; GET returns the same plan, not stale
+$gen = Invoke-FlApi POST "/loans/repayment-plan/generate" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{ strategy = "avalanche"; extra_budget = @{ amount = "100.00"; currency = "USD" } }
+$stored = Invoke-FlApi GET "/loans/repayment-plan?strategy=avalanche" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"4. stored plan generate=$($gen.Status) stale=$($gen.Body.is_stale) get=$($stored.Status) same_plan=$($gen.Body.plan_id -eq $stored.Body.plan_id) stale=$($stored.Body.is_stale)"
+
+# 5. MDL account pays the USD mortgage: source_amount required; with it -> 201
+$mdl = Invoke-FlApi POST "/accounts" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{ name = "Smoke Lei"; kind = "bank_account"; currency = "MDL"; opening_balance = "10000.00"; included_in_budget = $true }
+$MDL_ID = $mdl.Body.id
+$xBody = @{
+    amount = @{ amount = "250.00"; currency = "USD" }; principal_portion = @{ amount = "240.00"; currency = "USD" }
+    interest_portion = @{ amount = "10.00"; currency = "USD" }; purpose = "installment"
+    paid_date = $today; source_account_id = $MDL_ID; idempotency_key = [guid]::NewGuid().Guid
+}
+$noSource = Invoke-FlApi POST "/loans/$LOAN_ID/payments" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $xBody
+$xBody.source_amount = @{ amount = "4400.00"; currency = "MDL" }
+$xBody.idempotency_key = [guid]::NewGuid().Guid
+$xPay = Invoke-FlApi POST "/loans/$LOAN_ID/payments" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $xBody
+$X_PAY_ID = $xPay.Body.id
+"5. cross-currency missing_source=$($noSource.Status) $($noSource.Body.code) pay=$($xPay.Status) source_amount=$($xPay.Body.source_amount.amount) $($xPay.Body.source_amount.currency) loan_bal=$($xPay.Body.remaining_balance.amount)"
+
+# 6. Ledger row: amount = what left the MDL account, destination_amount = loan amount; plan is now stale
+Start-Sleep -Seconds 5
+$xPays = Invoke-FlApi GET "/loans/$LOAN_ID/payments" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$xItem = $xPays.Body.items | Where-Object { $_.id -eq $X_PAY_ID }
+$xTxList = Invoke-FlApi GET "/transactions?kind=loan_payment&limit=10" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$xTx = [PSCustomObject]@{ Body = ($xTxList.Body.items | Where-Object { $_.id -eq $xItem.linked_transaction_id }) }
+$mdlAcc = Invoke-FlApi GET "/accounts/$MDL_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$stale = Invoke-FlApi GET "/loans/repayment-plan?strategy=avalanche" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"6. ledger_status=$($xItem.ledger_status) tx_amount=$($xTx.Body.amount.amount) $($xTx.Body.amount.currency) tx_dest=$($xTx.Body.destination_amount.amount) $($xTx.Body.destination_amount.currency) mdl_bal=$($mdlAcc.Body.current_balance.amount) plan stale=$($stale.Body.is_stale)"
+
+# 7. Reverse: loan back to 1000.00 USD, MDL account gets 4400.00 MDL back
+$xRev = Invoke-FlApi POST "/loans/$LOAN_ID/payments/$X_PAY_ID/reverse" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+Start-Sleep -Seconds 5
+$loanAfter = Invoke-FlApi GET "/loans/$LOAN_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$mdlAfter = Invoke-FlApi GET "/accounts/$MDL_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"7. reverse=$($xRev.Status) loan_bal=$($loanAfter.Body.current_balance.amount) mdl_bal=$($mdlAfter.Body.current_balance.amount)"
+```
+
+</details>
+
+<details>
+<summary><strong>Bash / Zsh</strong> (needs <code>curl</code> and <code>jq</code>)</summary>
+
+```bash
+# 1. GET /exchange-rates -> direct BNM and ECB rows; an unknown pair -> 422
+fl_api GET "/exchange-rates?base_currency=MDL&quote_currency=USD" "$A" "$FAMILY_ID"
+R1="mdl_usd=$STATUS provider=$(jq -r .provider <<<"$BODY") derived=$(jq -r .is_derived <<<"$BODY") rate=$(jq -r .rate <<<"$BODY") date=$(jq -r .rate_date <<<"$BODY")"
+fl_api GET "/exchange-rates?base_currency=USD&quote_currency=EUR" "$A" "$FAMILY_ID"
+R2="usd_eur=$STATUS provider=$(jq -r .provider <<<"$BODY")"
+fl_api GET "/exchange-rates?base_currency=USD&quote_currency=AAA" "$A" "$FAMILY_ID"
+echo "1. fx $R1 | $R2 | bad_pair=$STATUS $(jq -r .code <<<"$BODY")"
+
+# 2. Credit card with 300.00 spending; credit-card loan registered and linked in one step -> balance derived from the card
+TODAY="$(date -u +%Y-%m-%d)"
+fl_api POST /accounts "$A" "$FAMILY_ID" '{"name":"Smoke Card","kind":"credit_card","currency":"USD","opening_balance":"0.00","included_in_budget":true}'
+S1=$STATUS; CARD_ID="$(jq -r .id <<<"$BODY")"
+SPEND="$(jq -nc --arg acc "$CARD_ID" --arg cat "$GROCERIES_ID" --arg key "$(uuid)" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{kind:"expense", amount:{amount:"300.00",currency:"USD"}, source_account_id:$acc, category_id:$cat,
+    description:"Card spending", occurred_at:$at, idempotency_key:$key}')"
+fl_api POST /transactions "$A" "$FAMILY_ID" "$SPEND"; S2=$STATUS
+fl_api GET /loan-kinds "$A" "$FAMILY_ID"
+CC_KIND_ID="$(jq -r '.items[] | select(.code=="credit_card" and .is_system) | .id' <<<"$BODY")"
+CARD_LOAN="$(jq -nc --arg k "$CC_KIND_ID" --arg card "$CARD_ID" --arg d "$TODAY" \
+  '{name:"Smoke Card Loan", loan_kind_id:$k, linked_account_id:$card,
+    principal:{amount:"300.00",currency:"USD"}, annual_interest_rate_percent:"24.00",
+    monthly_payment:{amount:"50.00",currency:"USD"}, next_payment_date:$d, opened_date:$d}')"
+fl_api POST /loans "$A" "$FAMILY_ID" "$CARD_LOAN"; CARD_LOAN_ID="$(jq -r .id <<<"$BODY")"
+echo "2. card loan card=$S1 spend=$S2 loan=$STATUS source=$(jq -r .balance_source <<<"$BODY") linked=$([ "$(jq -r .linked_account_id <<<"$BODY")" = "$CARD_ID" ] && echo true || echo false) bal=$(jq -r .current_balance.amount <<<"$BODY")"
+
+# 3. Payment on the linked loan goes into the card (principal only)
+CARD_PAY="$(jq -nc --arg acc "$ACC_ID" --arg d "$TODAY" --arg key "$(uuid)" \
+  '{amount:{amount:"100.00",currency:"USD"}, principal_portion:{amount:"100.00",currency:"USD"},
+    interest_portion:{amount:"0.00",currency:"USD"}, purpose:"extra",
+    paid_date:$d, source_account_id:$acc, idempotency_key:$key}')"
+fl_api POST "/loans/$CARD_LOAN_ID/payments" "$A" "$FAMILY_ID" "$CARD_PAY"
+S=$STATUS; DEST_IS_CARD="$([ "$(jq -r .destination_account_id <<<"$BODY")" = "$CARD_ID" ] && echo true || echo false)"
+sleep 5
+fl_api GET "/loans/$CARD_LOAN_ID/payments" "$A" "$FAMILY_ID"; LS="$(jq -r '.items[0].ledger_status' <<<"$BODY")"
+fl_api GET "/accounts/$CARD_ID" "$A" "$FAMILY_ID"; CB="$(jq -r .current_balance.amount <<<"$BODY")"
+fl_api GET "/loans/$CARD_LOAN_ID" "$A" "$FAMILY_ID"; LB="$(jq -r .current_balance.amount <<<"$BODY")"
+fl_api GET "/accounts/$ACC_ID" "$A" "$FAMILY_ID"
+echo "3. linked pay=$S dest_is_card=$DEST_IS_CARD ledger_status=$LS card_bal=$CB loan_bal=$LB acc_bal=$(jq -r .current_balance.amount <<<"$BODY")"
+
+# 4. Stored plan: generate stores it; GET returns the same plan, not stale
+fl_api POST /loans/repayment-plan/generate "$A" "$FAMILY_ID" '{"strategy":"avalanche","extra_budget":{"amount":"100.00","currency":"USD"}}'
+S=$STATUS; PLAN_ID="$(jq -r .plan_id <<<"$BODY")"; ST="$(jq -r .is_stale <<<"$BODY")"
+fl_api GET "/loans/repayment-plan?strategy=avalanche" "$A" "$FAMILY_ID"
+echo "4. stored plan generate=$S stale=$ST get=$STATUS same_plan=$([ "$(jq -r .plan_id <<<"$BODY")" = "$PLAN_ID" ] && echo true || echo false) stale=$(jq -r .is_stale <<<"$BODY")"
+
+# 5. MDL account pays the USD mortgage: source_amount required; with it -> 201
+fl_api POST /accounts "$A" "$FAMILY_ID" '{"name":"Smoke Lei","kind":"bank_account","currency":"MDL","opening_balance":"10000.00","included_in_budget":true}'
+MDL_ID="$(jq -r .id <<<"$BODY")"
+X_BODY="$(jq -nc --arg acc "$MDL_ID" --arg d "$TODAY" --arg key "$(uuid)" \
+  '{amount:{amount:"250.00",currency:"USD"}, principal_portion:{amount:"240.00",currency:"USD"},
+    interest_portion:{amount:"10.00",currency:"USD"}, purpose:"installment",
+    paid_date:$d, source_account_id:$acc, idempotency_key:$key}')"
+fl_api POST "/loans/$LOAN_ID/payments" "$A" "$FAMILY_ID" "$X_BODY"; MISSING="$STATUS $(jq -r .code <<<"$BODY")"
+X_BODY="$(jq -c --arg key "$(uuid)" '.source_amount={amount:"4400.00",currency:"MDL"} | .idempotency_key=$key' <<<"$X_BODY")"
+fl_api POST "/loans/$LOAN_ID/payments" "$A" "$FAMILY_ID" "$X_BODY"; X_PAY_ID="$(jq -r .id <<<"$BODY")"
+echo "5. cross-currency missing_source=$MISSING pay=$STATUS source_amount=$(jq -r '.source_amount | "\(.amount) \(.currency)"' <<<"$BODY") loan_bal=$(jq -r .remaining_balance.amount <<<"$BODY")"
+
+# 6. Ledger row: amount = what left the MDL account, destination_amount = loan amount; plan is now stale
+sleep 5
+fl_api GET "/loans/$LOAN_ID/payments" "$A" "$FAMILY_ID"
+X_ITEM="$(jq -c --arg id "$X_PAY_ID" '.items[] | select(.id==$id)' <<<"$BODY")"
+fl_api GET "/transactions?kind=loan_payment&limit=10" "$A" "$FAMILY_ID"
+X_TX="$(jq -c --arg id "$(jq -r .linked_transaction_id <<<"$X_ITEM")" '.items[] | select(.id==$id)' <<<"$BODY")"
+fl_api GET "/accounts/$MDL_ID" "$A" "$FAMILY_ID"; MB="$(jq -r .current_balance.amount <<<"$BODY")"
+fl_api GET "/loans/repayment-plan?strategy=avalanche" "$A" "$FAMILY_ID"
+echo "6. ledger_status=$(jq -r .ledger_status <<<"$X_ITEM") tx_amount=$(jq -r '.amount | "\(.amount) \(.currency)"' <<<"$X_TX") tx_dest=$(jq -r '.destination_amount | "\(.amount) \(.currency)"' <<<"$X_TX") mdl_bal=$MB plan stale=$(jq -r .is_stale <<<"$BODY")"
+
+# 7. Reverse: loan back to 1000.00 USD, MDL account gets 4400.00 MDL back
+fl_api POST "/loans/$LOAN_ID/payments/$X_PAY_ID/reverse" "$A" "$FAMILY_ID"; S=$STATUS
+sleep 5
+fl_api GET "/loans/$LOAN_ID" "$A" "$FAMILY_ID"; LB="$(jq -r .current_balance.amount <<<"$BODY")"
+fl_api GET "/accounts/$MDL_ID" "$A" "$FAMILY_ID"
+echo "7. reverse=$S loan_bal=$LB mdl_bal=$(jq -r .current_balance.amount <<<"$BODY")"
+```
+
+</details>
+
+Expected lines are listed in [`sprint-5-gate-2-checklist.md` §10](./sprint-5-gate-2-checklist.md#10-smoke-tests). Then confirm no `ERROR` logs in `exchange-rate-fetcher` and an empty fetch DLQ:
+
+```bash
+aws logs tail "/aws/lambda/familyledger-exchange-rate-fetcher-${ENV}" --since 30m --region "$REGION"
+DLQ_URL="$(aws cloudformation describe-stacks --stack-name "familyledger-services-${ENV}" --region "$REGION" \
+  --query "Stacks[0].Outputs[?OutputKey=='ExchangeRateFetchDeadLetterQueueUrl'].OutputValue" --output text)"
+aws sqs get-queue-attributes --queue-url "$DLQ_URL" --attribute-names ApproximateNumberOfMessages --region "$REGION"   # "0"
 ```
 
 ---
@@ -450,3 +725,9 @@ Use `$CLOUDFRONT_URL` (or `http://localhost:4200`) with two browser profiles: **
    - **B** (Guest with `view_loans` only, re-invite if B was removed in step 5): sees loans, detail and planner, but no *Register*, *Edit*, *Delete*, *Record payment* or *Reverse*.
    - **Dialogs:** in every dialog, Tab stays inside it, and Escape closes it and returns focus to the button that opened it.
 8. **CloudFront and CSP:** reload directly on `/workspace/members`, `/workspace/loans/plan` and `/join` → HTTP 200 (403/404 fall back to `/index.html`). DevTools Console shows **zero CSP violations** (`script-src 'self'`, `style-src 'self' 'unsafe-inline'`, `connect-src` limited to API Gateway and Cognito). The EN/RU toggle and all four themes in light and dark mode work.
+9. **Sprint 5 (U1–U4b):**
+   - **A, card linking:** create a credit card account with some spending (or reuse the one from §2D), open a credit-card loan → *Link card* → pick the card → the detail page shows *Linked to …* and *Card debt* "From the card balance". Record a payment: the dialog shows *Card debt after (expected)*. *Unlink card* → the dialog counts the payments made while linked; after unlinking, those rows show *Not reversible after unlink* and no *Reverse*.
+   - **A, cross-currency payment:** on a USD loan, *Record payment* from an MDL account → the official rate line "1 USD = … MDL (bnm, date)" appears and fills *Taken from …, MDL*; change that amount and the line switches to "(your bank; official …)". Confirm → the row shows what left the MDL account under the payer.
+   - **A, saved plan and chart:** `/workspace/loans/plan` opens on the plan saved earlier ("Calculated …; saved for everyone in the family"). After a payment or a loan change it shows *This plan is out of date* and *Recalculate with …*. The chart *Total debt over time* draws both strategies; focus it, then arrow keys, Home/End and PageUp/PageDown move a month cursor, Escape clears it.
+   - **A, form errors:** in *Register loan*, submit with an empty name → the error appears under the field; a screen reader (VoiceOver, NVDA) reads the field as invalid with the message. In *Record payment*, make principal + interest differ from the amount → both fields are reported invalid.
+   - **B** (Guest with `view_loans` only): sees the link tag, card debt and the saved plan, but no *Link card*, *Unlink card*, *Record payment* or *Reverse*. *Calculate* and *Recalculate* work for B too (`view_loans` may compute plans).

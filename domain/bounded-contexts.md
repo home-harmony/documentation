@@ -102,7 +102,7 @@ Registry of all payment instruments across family members (Credit Cards, Debit C
   - `closing_balance: SignedMoney` -- signed decimal + `CurrencyCode` (folds in `opening_balance` on the first snapshot)
   - `computed_at: DateTime<Utc>`
 
-*Note: Current balance for display = latest snapshot `closing_balance` + delta from active (`deleted_at IS NULL`) ledger transactions since snapshot month-end (or `opening_balance` + full active ledger sum before the first snapshot). Snapshot computation runs monthly on EventBridge Scheduler trigger (wired in Sprint 6).*
+*Note: Current balance for display = latest snapshot `closing_balance` + delta from active (`deleted_at IS NULL`) ledger transactions since snapshot month-end (or `opening_balance` + full active ledger sum before the first snapshot). Snapshot computation runs monthly on EventBridge Scheduler trigger (wired in Sprint 3 with `snapshot_worker`).*
 
 ---
 
@@ -118,7 +118,7 @@ Double-entry compatible financial movement recording and category management. Ma
   - `recorded_by: MemberId`
   - `kind: TransactionKind` (`Income`, `Expense`, `Transfer`, `CashWithdrawal`, `LoanPayment`, `Reversal`)
     - *`CashWithdrawal`: Outflow from a non-cash account (`CreditCard`, `DebitCard`, `BankAccount`) into a `Cash` account (supports same-currency and cross-currency ATM withdrawals).*
-    - *`LoanPayment`: Outflow from the payer account recorded when a loan payment is made, built only by `Transaction::record_loan_payment_at` from `LoanPaymentRecorded` (`idempotency_key = derive_loan_payment_idempotency_key(family_id, payment_id)` — ADR-0009 amendment 2026-12-09; no destination until Sprint 5).*
+    - *`LoanPayment`: Outflow from the payer account recorded when a loan payment is made, built only by `Transaction::record_loan_payment_at` from `LoanPaymentRecorded` (`idempotency_key = derive_loan_payment_idempotency_key(family_id, payment_id)` — ADR-0009 amendment 2026-12-09). Since Sprint 5 (`LD-33`) `amount` is always what left the payer account; a cross-currency payment (event `source_amount` set) carries the loan amount as `destination_amount`, and a payment on a linked loan has the card as `destination_account_id`.*
     - *`Reversal`: Negates a superseded transaction as part of `TransactionAmendment` by swapping `source_account_id` ↔ `destination_account_id` (and `amount` ↔ `destination_amount` on cross-currency rows). A `LoanPaymentReversal` writes a standalone `Reversal` of a `loan_payment` row with no corrected row (`Transaction::reverse_loan_payment_at`, Sprint 4 B6).*
   - `amount: PositiveMoney` (strictly `> 0`, in source currency — or destination currency for external `Income` / `Reversal` inflows)
   - `destination_amount: Option<PositiveMoney>` -- required iff source and destination account currencies differ on `Transfer`, `CashWithdrawal`, or their `Reversal`; forbidden when currencies match.
@@ -142,13 +142,13 @@ Double-entry compatible financial movement recording and category management. Ma
 
 ### Responsibility
 Active loan registry, loan payments, and repayment plan generation (Avalanche vs. Snowball, with a minimum-only baseline).
-*Note: Sprint 4 covers **unlinked** loans only. Linking a `CreditCard` account to a loan (`linked_account_id`) arrives in Sprint 5; the linked loan's balance is then derived at read time from the card's ledger balance, not synced by events (ADR-0014, `S4-P0-2`).*
+*Note: Sprint 4 covered **unlinked** loans only. Sprint 5 B1 links a `CreditCard` account to a loan (`linked_account_id`); the linked loan's balance is derived at read time from the card's ledger balance, not synced by events (ADR-0014 revision 2026-12-10, `S4-P0-2`, `LN-22..27`, `LN-57`).*
 
 ### Code layout *(Sprint 4, implemented — B0 scaffolded it; ADR-0023)*
 - `domain/src/debt/`: `loan_kind.rs` (`LoanKind`), `loan.rs` (`Loan`), `loan_payment.rs` (its `LoanPayment` child, `PaymentPurpose`), `ports.rs`, `value_objects/` (`LoanName`, `LenderName`, `LoanKindName`, `AnnualInterestRate`, `LoanStatus`), `repayment/` (payoff engine: `RepaymentPlanCalculator`, `Strategy`, `MonthlyProjection`, `LoanPayoffSummary`, `PlanSummary`, `PlanResult`).
 - Imports: `debt` → `shared_kernel`, `accounts`, `ledger`; `debt::repayment` → `shared_kernel` and the crate-root `errors` module (`DomainError`) only; `ledger` never imports `debt` (enforced by `domain/tests/module_boundaries.rs`).
 - Reused ports (not copied): `ledger::{AccountAccessReader, ExchangeRateReader, FamilyCurrencyReader}`, `accounts::AccountKind`, and `ledger::authorize_account_recording(actor: FamilyActor, account: &AccountAccess)` (`LD-12`/`LD-21`) for the payer-account check.
-- Debt-owned ports in `debt::ports`: `LoanKindRepository`, `LoanRepository`, `LinkedObligationsReader` (returns `0` until Sprint 5). Sprint 5 adds `RepaymentPlanRepository`, `LinkedAccountBalanceReader`.
+- Debt-owned ports in `debt::ports`: `LoanKindRepository`, `LoanRepository`, `LinkedObligationsReader` (returns `0` until Sprint 5). Sprint 5 adds `LinkedAccountBalanceReader` (B1: card balances for many cards in one read-only transaction) and `RepaymentPlanRepository` (B2: append-only plan storage, newest per strategy). Both are implemented by `DsqlLoanRepository`.
 - Debt errors and events stay in the crate-root `DomainError` / `DomainEvent` (`S4-P0-17`).
 - Service: `lambdas/debt_planner_service` (Axum HTTP API) with a second bin `debt_events` (consumes `LoanPaymentLedgerized` / `LoanPaymentReversalLedgerized`, runs the 15-minute reconciliation sweep). `ledger_service` gets a `ledger_events` bin that turns `LoanPaymentRecorded` / `LoanPaymentReversed` into ledger rows.
 
@@ -161,21 +161,22 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
   - `principal: PositiveMoney` (immutable), `current_balance: NonNegativeMoney` (`Money<NonNegative>`, `>= 0`; `PositiveMoney` at registration, `IMP-1`; may exceed `principal`, `IMP-2`)
   - `annual_interest_rate: AnnualInterestRate` (stored as a fraction, `0 ..= 9.999999`)
   - `monthly_payment: PositiveMoney` (minimum payment)
-  - `next_payment_date: NaiveDate`, `opened_at: NaiveDate` (immutable), `expected_payoff_date: Option<NaiveDate>`
+  - `next_payment_date: NaiveDate`, `opened_date: NaiveDate` (immutable), `expected_payoff_date: Option<NaiveDate>`
   - `payment_due_day: u8` (`1..=31`) — the bank's contract day; optional input on create/update (derived from `next_payment_date.day()` when omitted), validated as `next_payment_date.day() == min(payment_due_day, last_day_of(month))` (`422 INVALID_PAYMENT_DUE_DAY`), always returned (`IMP-3`, `LN-49`)
   - `status: LoanStatus` (`Active`, `PaidOff`, `Paused`) — `Active ↔ Paused` by edit; `PaidOff` only by a payment, left only by a reversal; a `PaidOff` loan stays editable while its status stays `PaidOff` (`IMP-6`)
-  - `linked_account_id: Option<AccountId>` -- always `None` in Sprint 4 (rejected on the API); Sprint 5 links a `CreditCard` account and derives the balance from it (ADR-0014).
+  - `linked_account_id: Option<AccountId>` -- the `CreditCard` account the loan is linked to (Sprint 5 B1; only loans of the system `credit_card` kind; one non-deleted loan per card). While set, `balance_source` is `linked_account`, `current_balance` is derived as `max(0, −card balance)` on reads and plans, the kind is locked, and unlink freezes the derived value (ADR-0014, `LN-22..27`, `LN-57`).
   - *`principal`, `current_balance`, `monthly_payment` share the loan currency (immutable).*
 - **`LoanPayment` (Child Entity of Loan)**:
   - `id: LoanPaymentId` (UUID v7)
   - `loan_id: LoanId`
   - `family_id: FamilyId`
-  - `paid_at: NaiveDate`
+  - `paid_date: NaiveDate`
   - `amount: PositiveMoney`
   - `principal_portion: NonNegativeMoney`, `interest_portion: NonNegativeMoney`, `remaining_balance: NonNegativeMoney` (all `Money<NonNegative>`, `>= 0`)
   - `source_account_id: AccountId` -- payer account, same currency as the loan *(Sprint 4)*
+  - `destination_account_id: Option<AccountId>` -- the linked card a payment on a linked loan goes into; its ledger row moves the money from the payer into the card (`LN-26`, `LD-33` (c)) *(Sprint 5 B1)*
   - `recorded_by: MemberId` *(Sprint 4)*
-  - `purpose: PaymentPurpose` (`installment` | `extra`) -- an `installment` covers exactly one scheduled due date (`next_payment_date` advances one period on `payment_due_day`); an `extra` never moves the schedule; `paid_at` plays no role (`IMP-4`, `LN-18`) *(Sprint 4)*
+  - `purpose: PaymentPurpose` (`installment` | `extra`) -- an `installment` covers exactly one scheduled due date (`next_payment_date` advances one period on `payment_due_day`); an `extra` never moves the schedule; `paid_date` plays no role (`IMP-4`, `LN-18`) *(Sprint 4)*
   - `prev_next_payment_date: NaiveDate`, `prev_payment_due_day: u8` -- restored by a reversal *(Sprint 4)*
   - `linked_transaction_id: Option<TransactionId>` -- set after LoanPaymentLedgerized event
   - `reversed_at: Option<DateTime<Utc>>`, `reversed_by: Option<MemberId>`, `reversal_transaction_id: Option<TransactionId>` -- set by the reversal (`LoanPaymentReversed`, then `LoanPaymentReversalLedgerized`) *(Sprint 4, implemented in B6)*
@@ -191,10 +192,10 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
   - `is_system: bool`
   - *System kinds: mortgage, car_loan, personal_loan, credit_card, student_loan, medical_debt, payday_loan, heloc, business_loan, family_loan, other. Seeded by the Rust seeder in `migrate_runner`; read-only. Family kinds can be renamed and soft-deleted.*
 - **`RepaymentPlan` (Read Model / Domain Service Output)**:
-  - Output of `RepaymentPlanCalculator` (`debt::repayment`). **Sprint 4: computed on demand and not stored**; `debt_repayment_plans` stays unused. Stored plans with `is_stale` arrive in Sprint 5 (`PlanId`, UUID v7).
+  - Output of `RepaymentPlanCalculator` (`debt::repayment`). Sprint 4 computed it on demand without storing it. **Sprint 5 B2 stores every generation** as `debt::RepaymentPlan` (`PlanId`, UUID v7; `debt::repayment_plan`) through `RepaymentPlanRepository`, with a `PortfolioHash` over the non-derived inputs (`LN-53`); `GET /loans/repayment-plan?strategy=` returns the newest one with `is_stale` (`LN-54`). An `Active` linked loan with no card debt is left out of the simulation.
   - Input (`RepaymentPlanInput` / `POST /loans/repayment-plan/generate`): `strategy: Strategy` (`avalanche`, `snowball`), `extra_budget: NonNegativeMoney` (`>= 0`, in the family `home_currency` = `plan_currency`). Loans in other currencies are converted with the latest stored rate, rounded half-even to 2 dp with a `0.01` floor for any non-zero amount (`IMP-10`, `LN-45`).
-  - Output (`PlanResult` / `RepaymentPlanResponse`): `strategy`, `plan_currency: CurrencyCode`, `summary` and `baseline: PlanSummary` (`months: u32`, `total_interest: NonNegativeMoney`, `payoff_month: YearMonth | null`), `interest_saved: SignedMoney` (`baseline.total_interest − summary.total_interest`), `months_saved: i32`, `loan_summaries: Vec<LoanPayoffSummary>` (per loan: `payoff_month: YearMonth | null`, `payoff_month_index`, `total_interest`, `total_paid`, `remaining_balance`, `negative_amortization: bool`), `projections: Vec<MonthlyProjection>` (per month and loan: `starting_balance`, `interest`, `principal: SignedMoney` — negative when the payment is below the interest —, `payment`, `ending_balance`), `excluded_loans` (non-active loans with their `PlanLoanStatus`: `paused`, `paid_off`, `deleted`; `LN-40`).
-  - A plan in which nothing pays off within the 600-month horizon is still `200`: unpaid loans have `payoff_month: null` and `negative_amortization` where it applies; there is no `PLAN_HORIZON_EXCEEDED` (`IMP-15`).
+  - Output (`PlanResult` / `RepaymentPlanResponse`): `strategy`, `plan_currency: CurrencyCode`, `summary` and `baseline: PlanSummary` (`months: u32`, `total_interest: NonNegativeMoney`, `payoff_month: YearMonth | null`), `interest_saved: SignedMoney` (`baseline.total_interest − summary.total_interest`), `months_saved: i32`, `loan_summaries: Vec<LoanPayoffSummary>` (per loan: `payoff_month: YearMonth | null`, `payoff_month_index`, `total_interest`, `total_paid`, `remaining_balance`, `has_negative_amortization: bool`), `projections: Vec<MonthlyProjection>` (per month and loan: `starting_balance`, `interest`, `principal: SignedMoney` — negative when the payment is below the interest —, `payment`, `ending_balance`), `excluded_loans` (non-active loans with their `PlanLoanStatus`: `paused`, `paid_off`, `deleted`; `LN-40`).
+  - A plan in which nothing pays off within the 600-month horizon is still `200`: unpaid loans have `payoff_month: null` and `has_negative_amortization` where it applies; there is no `PLAN_HORIZON_EXCEEDED` (`IMP-15`).
   - *Superseded field names (pre-Sprint 4 sketch): `RepaymentStrategy` → `Strategy`, `extra_monthly_budget` → `extra_budget`, `projection` → `projections`, `estimated_payoff_date: NaiveDate` → `summary.payoff_month: Option<YearMonth>`, `total_interest_saved: NonNegativeMoney` → `interest_saved: SignedMoney`.*
 
 ---
@@ -240,7 +241,7 @@ Monthly spending envelopes. Automatically pre-seeded with committed recurring ob
   - `approved_at: Option<DateTime<Utc>>`
 - **`BudgetEnvelope` (Child Entity)**:
   - `id: BudgetEnvelopeId`, `budget_id: BudgetId`, `category_id: CategoryId`
-  - `limit_amount: Money`, `order_index: i16`, `alert_threshold: i16`
+  - `limit_amount: Money`, `order_index: i16`, `alert_threshold_percent: i16` (1..=100)
   - *Note: `spent` is computed dynamically via `SUM(ledger_transactions)` at read time (no stored `spent_value` column) to avoid OCC hot rows and handle amendments accurately.*
 
 *Lifecycle Flow Note:*
@@ -268,7 +269,7 @@ Goal-based savings projection and tracking against family savings capacity.
   - `goal_id: GoalId`
   - `family_id: FamilyId`
   - `amount: Money`
-  - `contributed_at: NaiveDate`
+  - `contributed_date: NaiveDate`
   - `linked_transaction_id: Option<TransactionId>`
   - `note: Option<String>`
   - `idempotency_key: Uuid`
@@ -285,18 +286,25 @@ Event-driven delivery of payment reminders, budget alerts, and overdue notices v
 ## 9. Currency & Exchange Rates Context
 
 ### Responsibility
-Fetches and stores live exchange rates for multi-currency balance display and True Disposable Surplus calculation.
+Fetches and stores official daily exchange rates and answers "the rate for this pair on this day" for multi-currency balance display, repayment plans and True Disposable Surplus calculation. Module `domain::fx` (imports `shared_kernel` only, ADR-0023 amendment 2026-12-10); spec [`exchange-rates.md`](../../backend/specs/domain/exchange-rates.md) `FX-01..07`.
 
 ### Entities
-- **ExchangeRate** (no lifecycle, latest-only record):
-  - `base_currency: CurrencyCode`   (home currency, e.g. MDL)
+- **ExchangeRate** (no lifecycle, insert-only, one per `(provider, base_currency, quote_currency, rate_date)`):
+  - `provider: RateProvider`         (`Bnm` / `Ecb`)
+  - `base_currency: CurrencyCode`   (e.g. MDL)
   - `quote_currency: CurrencyCode`  (foreign currency)
-  - `rate: Decimal`                  (1 quote = rate base)
-  - `fetched_at: DateTime<Utc>`
+  - `rate: Decimal`                  (1 quote = rate base; `> 0`, ≤ 8 dp)
+  - `rate_date: NaiveDate`           (official date; `fetched_at` is stored but never used for selection)
+- **Rate lookup** `lookup_rate(rows, base, quote, on_date) -> Option<LookedUpRate { rate, rate_date, provider, is_derived }>`: direct → inverse → cross via MDL (`FX-04`).
+
+### Ports
+- `fx::ExchangeRateRepository` — `store_all` (insert-only, returns the inserted count) and `find_candidates(base, quote, on_date)` (rows the lookup needs).
+- `ledger::ExchangeRateReader::find_rate(base, quote, on_date) -> Option<DatedRate { rate, rate_date }>` — the lookup result as the Ledger and Debt Planner consume it. Both are implemented by `infrastructure::repositories::DsqlExchangeRateRepository`.
 
 ### Infrastructure Service
-- `exchange_rate_fetcher` Lambda — runs daily via EventBridge Scheduler
-- Provider: pluggable via `ExchangeRateProvider` trait (ADR-0016)
-  - Default: BNM (National Bank of Moldova) — CSV format, daily official rates
-  - Alternative: ECB Frankfurter — JSON format
-- Emits: `ExchangeRatesRefreshed` domain event
+- `exchange_rate_fetcher` Lambda — runs daily via EventBridge Scheduler (`cron(30 16 * * ? *)` UTC), DLQ + alarms
+- Providers: `ExchangeRateProvider` trait in `infrastructure::exchange_rates` (ADR-0016); **both** run on every fetch, each for its own pairs:
+  - `BnmProvider` (National Bank of Moldova) — CSV, `base = MDL`
+  - `FrankfurterProvider` (ECB) — JSON, `quote = EUR`
+- A failed provider emits the `FailedRateFetches` metric and fails the run; the other provider's rows are kept. No domain event is emitted (readers query by date).
+- Read API: `GET /exchange-rates` in `ledger_service` (`FX-07`).

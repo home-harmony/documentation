@@ -1,6 +1,6 @@
 # 0016. Pluggable ExchangeRateProvider Trait with BNM and ECB Frankfurter Implementations
 
-* **Status**: Accepted
+* **Status**: Accepted (2026-08-26; **amended 2026-12-10**, accepted by the human — see [Amendment 2026-12-10](#amendment-2026-12-10--rate-date-storage-key-and-lookup), which replaces the primary/fallback configuration and the `fetched_at` entry shape below)
 * **Date**: 2026-08-26
 * **Deciders**: Dmitri Astafiev
 
@@ -96,3 +96,35 @@ EXCHANGE_RATE_FALLBACK=frankfurter   # Optional secondary provider if primary fa
 * The `ExchangeRateProvider` trait **must reside in `infrastructure`**, never in `domain` (which has zero I/O).
 * The `BnmProvider` parser **must explicitly handle** nominal scaling (`Nominal > 1`) and comma-to-dot decimal conversions.
 * Failures in exchange rate fetching **must emit** a warning alert but not block transaction recording.
+
+---
+
+## Amendment 2026-12-10 — Rate date, storage key and lookup
+
+* **Status**: Accepted (by the human on 2026-12-10)
+* **Decided input**: [`sprint_5_plan.md`](../roadmap/sprint-5/sprint_5_plan.md) `S5-P0-7` A (decided 2026-12-10)
+* **Rules**: `FX-01..07` in [`exchange-rates.md`](../../backend/specs/domain/exchange-rates.md) (`Draft`)
+
+### Why
+
+Official rates are published **per date** (BNM: one rate per official date, none on weekends and holidays; ECB: one per TARGET business day). The Sprint 1 table keys rows by `(base_currency, quote_currency, fetched_at)`, so every retry of the fetcher stores a duplicate, and no query can answer "the rate on 3 March". The `ExchangeRateEntry { fetched_at }` shape above has the same gap.
+
+### Changes
+
+1. **Schema (in place, `IMP-0`)** — `exchange_rates` gains `rate_date DATE NOT NULL` and `provider VARCHAR(20) NOT NULL CHECK (provider IN ('bnm','ecb'))`; the unique key becomes `(provider, base_currency, quote_currency, rate_date)`; `fetched_at` stays as an audit column. A row means **`1 quote_currency = rate base_currency`**, the convention the ledger and plan readers already use (`find_latest_rate(home_currency, foreign)`).
+2. **Provider output** — `ExchangeRateEntry` carries `base_currency`, `quote_currency`, `rate`, `rate_date` (the date the provider states for the rate, not the request date). The trait stays in `infrastructure` (Compliance above); the `ExchangeRate` entity and the lookup rule live in the domain `fx` module (ADR-0023 amendment 2026-12-10).
+3. **Both providers run, each for its own pairs** — instead of "primary + fallback" by environment variable: `BnmProvider` stores `base = MDL` rows for every currency BNM lists; `FrankfurterProvider` stores the ECB `base`/`quote` rows for EUR crosses (`from=EUR`). A failure of one provider does not stop the other.
+4. **Idempotent store** — inserting an existing `(provider, base, quote, rate_date)` changes nothing (`ON CONFLICT DO NOTHING`), so retries and overlapping runs are safe.
+5. **Lookup rule** for `(base, quote, on_date)`:
+   1. direct row with the greatest `rate_date <= on_date` — `bnm` before `ecb` when both have that date;
+   2. otherwise the inverse row (`base`/`quote` swapped), as `1 / rate`;
+   3. otherwise a cross rate via `MDL` from `bnm` rows: `rate(base ← quote) = rate(MDL ← quote) / rate(MDL ← base)`;
+   4. otherwise no rate (`422 EXCHANGE_RATE_UNAVAILABLE`, as today).
+   Derived rates are rounded half-even to 8 decimal places (`NUMERIC(18,8)`). The response that uses a rate reports its `rate_date`, so a stale rate is visible to the user.
+6. **Schedule** — the `exchange_rate_fetcher` Lambda runs daily on an EventBridge Scheduler rule (moved from Sprint 6 to Sprint 5), with a DLQ and an alarm on failure. A missing day is not back-filled automatically; the lookup falls back to the latest earlier date.
+7. **Read API** — `GET /exchange-rates?base_currency=MDL&quote_currency=EUR&date=2026-12-10` (served by `ledger_service`, any family member) returns the looked-up rate with `rate_date` and `provider`; the SPA uses it only to pre-fill the second amount of a cross-currency payment (`S5-P0-8`).
+
+### Compliance & Invariants (in force, in addition to the list above)
+
+* `exchange_rates` holds at most one row per `(provider, base_currency, quote_currency, rate_date)`.
+* Rate reads never use `fetched_at` for selection.

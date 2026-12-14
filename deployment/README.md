@@ -8,7 +8,7 @@ Start here to deploy, update or tear down HomeHarmony / FamilyLedger (backend **
 > | :--- | :--- |
 > | `backend/` | SAM templates & configs (`infrastructure/sam/`), Rust Lambdas, SQL migrations |
 > | `frontend-web/` | Angular SPA built and uploaded to S3 + CloudFront |
-> | `documentation/` (this one) | The runbooks below |
+> | `documentation/` (this one) | The runbooks below and the [deploy scripts](./scripts/README.md) (Bash and PowerShell) |
 
 ---
 
@@ -17,16 +17,20 @@ Start here to deploy, update or tear down HomeHarmony / FamilyLedger (backend **
 | Situation | Go to |
 | :--- | :--- |
 | **First deployment** of a new environment (`dev` / `staging` / `prod`) | [`aws-deployment-and-teardown.md` §2–§3](./aws-deployment-and-teardown.md) |
-| **Routine redeploy** of backend services or the SPA | [`aws-deployment-and-teardown.md` §4.1 / §4.1B](./aws-deployment-and-teardown.md#41-routine-backend-service-deployments-services-stack-only) |
+| **Routine redeploy** of backend services or the SPA | [`aws-deployment-and-teardown.md` §4.1 / §4.1B](./aws-deployment-and-teardown.md#41-routine-backend-service-deployments-services-stack-only) · scripted: `deploy --only services`, [`deploy-spa`](./scripts/README.md) |
 | **New SQL migrations** | [`aws-deployment-and-teardown.md` §4.2](./aws-deployment-and-teardown.md#42-applying-new-schema-migrations) |
 | **Upgrade an existing Sprint 2/3 environment to Sprint 4** (one-time schema recreate; adds `debt_planner_service`, `ledger_events` & `debt_events` choreography + DLQs/sweep, `accounts_service`, `ledger_service`, `snapshot_worker`, `44` consolidated migrations, extra DB `GRANT`) | [`aws-deployment-and-teardown.md` §4.4](./aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-23-environment-to-sprint-4) |
 | **Debt choreography, DLQs & reconciliation sweep** (`ledger_events` / `debt_events` redrive, `StalePendingLoanPayments` and `FailedLoanPaymentLedgerizations` alarms, failed-ledgerization reset) | [`aws-deployment-and-teardown.md` §4.8](./aws-deployment-and-teardown.md#48-debt-choreography-dlqs--reconciliation-sweep-operations-ledger_events--debt_events) |
+| **Upgrade a Sprint 4 environment to Sprint 5** (one-time schema recreate, `46` migrations, `INSERT` grant on `exchange_rates`, new `exchange_rate_fetcher`, backend and SPA together) | [`aws-deployment-and-teardown.md` §4.4B](./aws-deployment-and-teardown.md#44b-upgrading-a-sprint-4-environment-to-sprint-5) · step by step: [`sprint-5-gate-2-checklist.md`](./sprint-5-gate-2-checklist.md) |
+| **Sprint 5 release on a new workstation, `dev` rebuilt from zero** (tools, clone, gates, delete every `familyledger-*` resource and the DSQL cluster, deploy again, smoke and browser checks) | [`sprint-5-fresh-deploy.md`](./sprint-5-fresh-deploy.md) · scripted: [`scripts/`](./scripts/README.md) (`check-tools`, `gates`, `teardown`, `deploy`) |
+| **Run the steps as scripts** (Bash or PowerShell: check the workstation, gates, teardown, deploy from zero or from any step, SPA release, Cognito client check and repair) | [`scripts/README.md`](./scripts/README.md) |
+| **Exchange-rate fetcher** (manual fetch, DLQ, `FailedRateFetches` alarms) | [`aws-deployment-and-teardown.md` §4.9](./aws-deployment-and-teardown.md#49-exchange-rate-fetcher-operations-exchange_rate_fetcher) |
 | **Verify a live deployment** (test users, API script, browser checklist) | [`smoke-tests.md`](./smoke-tests.md) |
 | **Recreate stacks** but keep the database | [`aws-deployment-and-teardown.md` §4.5](./aws-deployment-and-teardown.md#45-clean-3-stack-recreation-preserving-existing-aurora-dsql-cluster) |
-| **Delete everything** (`$0.00` leftovers) | [`aws-deployment-and-teardown.md` §5](./aws-deployment-and-teardown.md#5-complete-teardown-zero-leftover-resources--000-guarantee) |
+| **Delete everything** (`$0.00` leftovers) | [`aws-deployment-and-teardown.md` §5](./aws-deployment-and-teardown.md#5-complete-teardown-zero-leftover-resources--000-guarantee) · scripted (`dev` only): [`teardown`](./scripts/README.md) |
 | Something failed | [`aws-deployment-and-teardown.md` §4.6](./aws-deployment-and-teardown.md#46-observability--common-pitfalls) |
 
-The main runbook, [`aws-deployment-and-teardown.md`](./aws-deployment-and-teardown.md), is the **single source of truth** for deploying and operating the system; [`smoke-tests.md`](./smoke-tests.md) verifies the result. Every command is given for PowerShell and for Bash/Zsh.
+The main runbook, [`aws-deployment-and-teardown.md`](./aws-deployment-and-teardown.md), is the **single source of truth** for deploying and operating the system; [`smoke-tests.md`](./smoke-tests.md) verifies the result. Every command is given for PowerShell and for Bash/Zsh. The [deploy scripts](./scripts/README.md) run the same steps with their expected results checked; when a script and the runbook disagree, the runbook wins and the script is fixed.
 
 ---
 
