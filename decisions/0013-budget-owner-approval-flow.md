@@ -1,6 +1,6 @@
 # 0013. Monthly Budget Requires Owner Review and Approval Before Activation
 
-* **Status**: Accepted; [amendment 2026-12-14](#amendment-2026-12-14--manual-draft-envelope-kinds-home-currency-tds) **Proposed**
+* **Status**: Accepted; [amendment 2026-12-14](#amendment-2026-12-14--manual-draft-envelope-kinds-home-currency-tds) accepted by the human 2026-12-14
 * **Date**: 2026-08-26
 * **Deciders**: Dmitri Astafiev
 
@@ -85,7 +85,7 @@ approved_by UUID REFERENCES family_members(id)
 
 ## Amendment 2026-12-14 — Manual draft, envelope kinds, home currency, TDS
 
-* **Status**: Proposed (drafted 2026-12-14; awaiting the human's acceptance)
+* **Status**: Accepted (drafted and accepted by the human 2026-12-14)
 * **Decided input**: [`sprint_6_plan.md`](../roadmap/sprint-6/sprint_6_plan.md) `S6-P0-7` A, `S6-P0-8` A, `S6-P0-9` A, `S6-P0-10` A, `S6-P0-12` A (decided by the human 2026-12-14).
 * **Rules**: `BG-*` in [`budget-approval.md`](../../backend/specs/api/budget-approval.md) (`Draft`).
 

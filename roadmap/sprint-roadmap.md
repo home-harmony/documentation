@@ -15,7 +15,7 @@ Total estimated timeline: **~21 weeks** (part-time, with agent support). It was 
 | 3 | 5–7 | Payment Accounts, snapshots, Ledger Core, FX transfers | ✅ Done (merged to `main` 2026-12-04) |
 | 4 | 8–11 | Debt Planner core | ✅ Done (merged 2026-12-10) |
 | 5 | 12–14 | Debt Planner completion, ADR-0025 pilot, FX fetcher | ✅ Done (closed and merged 2026-12-14) |
-| 6 | 15–18 | Recurring Payments, Monthly Budget, Savings Goals (backend) | 🔄 Phase 0: decisions taken 2026-12-14; ADR amendments `Proposed`, rules `Draft` |
+| 6 | 15–18 | Recurring Payments, Monthly Budget, Savings Goals (backend) | 🔄 Phase 0: decisions taken 2026-12-14; ADR amendments accepted; rules approved (turn `Approved` with their tests) |
 | 7 | 19–20 | Scheduled automation, notifications, Sprint 6 carry-overs, resilience | ⏳ Planned (scope grew, see below) |
 | 8 | 21 | E2E tests, security audit, family beta | ⏳ Planned |
 

@@ -1,6 +1,6 @@
 # 0023. Domain Crate Organized as Bounded-Context Modules
 
-* **Status**: Accepted (2026-12-04, option A, decided by the human in Sprint 4 Phase 0 — [`sprint_4_decisions.md`](../roadmap/sprint-4/sprint_4_decisions.md)); amended 2026-12-09 and [2026-12-10](#amendment-2026-12-10--fx-module-for-exchange-rates) (both accepted by the human); [amendment 2026-12-14](#amendment-2026-12-14--recurring-budget-planning-modules-errors-and-events-per-context) **Proposed**
+* **Status**: Accepted (2026-12-04, option A, decided by the human in Sprint 4 Phase 0 — [`sprint_4_decisions.md`](../roadmap/sprint-4/sprint_4_decisions.md)); amended 2026-12-09 and [2026-12-10](#amendment-2026-12-10--fx-module-for-exchange-rates) (both accepted by the human); [amendment 2026-12-14](#amendment-2026-12-14--recurring-budget-planning-modules-errors-and-events-per-context) accepted by the human 2026-12-14
 * **Date**: 2026-12-04
 * **Deciders**: Project Owner / HomeHarmony Engineering Team
 * **Related**: [ADR-0003](0003-rust-ddd-clean-architecture.md), [ADR-0020](0020-atomic-aggregate-update-port.md), [`bounded-contexts.md`](../domain/bounded-contexts.md), [refactoring plan](../roadmap/refactoring/domain_bounded_context_modules_plan.md)
@@ -89,7 +89,7 @@ Debt rules (Sprint 4, [`S4-P0-16`](../roadmap/sprint-4/sprint_4_plan.md)):
 
 ## Amendment 2026-12-14 — `recurring`, `budget`, `planning` modules; errors and events per context
 
-* **Status**: Proposed (drafted 2026-12-14; awaiting the human's acceptance)
+* **Status**: Accepted (drafted and accepted by the human 2026-12-14)
 * **Decided input**: [`sprint_6_plan.md`](../roadmap/sprint-6/sprint_6_plan.md) `S6-P0-2` A (three services), `S6-P0-3` A (ledger rows through `ledger_events`), `S6-P0-4` A (split errors and events per context), `S6-P0-5` A (`DebtServiceCost` through a read port), all decided by the human 2026-12-14.
 * **New table rows**:
 

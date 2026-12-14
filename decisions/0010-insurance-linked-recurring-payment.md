@@ -1,6 +1,6 @@
 # 0010. Loan-Bound Insurance Modelled as a Linked RecurringPayment
 
-* **Status**: Accepted; [amendment 2026-12-14](#amendment-2026-12-14--lookup-port-currency-schedules-payoff-review) **Proposed**
+* **Status**: Accepted; [amendment 2026-12-14](#amendment-2026-12-14--lookup-port-currency-schedules-payoff-review) accepted by the human 2026-12-14
 * **Date**: 2026-08-26
 * **Deciders**: Dmitri Astafiev
 
@@ -83,7 +83,7 @@ When `LoanPaidOff` is emitted by the `debt_planner_service`:
 
 ## Amendment 2026-12-14 — Lookup port, currency, schedules, payoff review
 
-* **Status**: Proposed (drafted 2026-12-14; awaiting the human's acceptance)
+* **Status**: Accepted (drafted and accepted by the human 2026-12-14)
 * **Decided input**: [`sprint_6_plan.md`](../roadmap/sprint-6/sprint_6_plan.md) `S6-P0-5` A, `S6-P0-6` A, `S6-P0-10` A, `S6-P0-15` A (decided by the human 2026-12-14).
 * **Rules**: `RC-*` in [`recurring-payments.md`](../../backend/specs/domain/recurring-payments.md), `LN-58..` in [`loan-repayment.md`](../../backend/specs/domain/loan-repayment.md) (`Draft`).
 

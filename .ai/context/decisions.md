@@ -63,3 +63,13 @@ Chronological summary complementing formal Architecture Decision Records in [`do
 ## 2026-12-14 — Sprint 5 Close-out
 - **Decisions**: W0 (Sprint 4 close-out on `dev`) skipped, confirmed through the Sprint 5 deploy from zero. `fx/mod.rs` line-coverage threshold ≥ 95 % (measured 99.25 %). Sprint 5 closed and merged before browser checks 4–9: they run on `main` after the merge, and findings become Sprint 6 fixes. Real AWS identifiers stay out of `samconfig-*.toml` (placeholder; ids passed with `--parameter-overrides`). Carried to Sprint 6: ADR-0025 rollout to the other features, `/join` sign-up / Google OIDC decision, app-wide `--font-mono`, `LD-31` wording if not yet confirmed.
 - **See**: [`sprint_5_plan.md`](../../roadmap/sprint-5/sprint_5_plan.md) §10–§12, [`deployment/scripts/`](../../deployment/scripts/README.md).
+
+## 2026-12-14 — Sprint 6 Phase 0: decisions and ADR amendments
+- **Decisions**: `S6-P0-1` … `-15` all A (4 weeks: all three contexts in the backend, Goals UI first to cut; three services `recurring_service`, `budget_service`, `planning_service`; recurring records and goal contributions reach the ledger through `ledger_events` like loan payments; errors and events split per context). Ledger rows created from those sources carry `source_type` / `source_id` and refuse direct amend / delete (A). Amendments accepted by the human: ADR-0023 (modules `recurring`, `budget`, `planning`; `SurplusReader`, `LoanLinkReader`), ADR-0010 (lookup port, same currency, schedules, monthly share; linked insurance is a cost, never applied to the loan balance), ADR-0013 (manual idempotent draft, seeding, envelope kind, home currency, TDS from the month's budget). All spec open questions answered as recommended. Notable answers:
+  - **Budget:** approve and PUT return the full budget; TDS is `null` with `surplus_missing_pairs` when a rate is missing.
+  - **Ledger:** rows from bills and goal contributions take the item's name as description.
+  - **Planner:** the plan stores `extra_budget_source`, and a TDS-sourced plan is not stale when TDS moves.
+  - **Missing rate in the planner:** `422 EXTRA_BUDGET_REQUIRED` with `missing_pairs`.
+
+  The 144 `Draft` rules (`RC`, `BG`, `SG`, `FM-35..43`, `LD-34..50`, `LN-58..66`) and the 5 Proposed Revisions were approved as written. Each rule turns `Approved` with its tests, per slice.
+- **See**: [`sprint_6_plan.md`](../../roadmap/sprint-6/sprint_6_plan.md) §5, [`0010`](../../decisions/0010-insurance-linked-recurring-payment.md), [`0013`](../../decisions/0013-budget-owner-approval-flow.md), [`0023`](../../decisions/0023-domain-crate-bounded-context-modules.md).
