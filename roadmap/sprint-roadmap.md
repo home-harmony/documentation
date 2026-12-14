@@ -40,7 +40,7 @@ Sprint 8 (Week 21)    ──► E2E Test Suite, Multi-Tenant Security Audit, Loa
 * **Keyset Pagination**: Keyset cursor pagination with time-sortable UUID v7.
 * **Domain Event Publishing**: Rust services publish typed domain events directly to EventBridge upon DSQL commit (ADR-0017).
 
-### Sprint 4 (4 Weeks — extended from 3, see [`sprint_4_plan.md`](./sprint-4/sprint_4_plan.md) `S4-P0-1`) — ✅ Implementation complete (2026-12-10; SPA dev deploy, browser smoke test and merge pending)
+### Sprint 4 (4 Weeks — extended from 3, see [`sprint_4_plan.md`](./sprint-4/sprint_4_plan.md) `S4-P0-1`) — ✅ Done (merged to `main` 2026-12-10; confirmed on `dev` by the Sprint 5 deploy from zero)
 * **Debt Planner Context**: Loan registry and `RepaymentPlanCalculator` domain service.
 * **Extensible Loan Kinds**: System-wide seed taxonomy and custom per-family loan kinds (`debt_loan_kinds`, ADR-0007).
 * **LoanPayment Child Entity**: Dedicated child entity enforcing `principal_portion + interest_portion == amount` invariant (ADR-0008).
@@ -49,13 +49,14 @@ Sprint 8 (Week 21)    ──► E2E Test Suite, Multi-Tenant Security Audit, Loa
 * *Moved to Sprint 5 by the Sprint 4 cut line:* credit-card debt linking, stored plans with staleness, planner chart. Payment reversal (planned as Sprint 4 stretch) shipped in Sprint 4 (B6, with its UI).
 * **Debt Planner web UI**: loans portfolio, loan detail with record and reverse payment, and repayment planner tables (Avalanche vs Snowball vs baseline).
 
-### Sprint 5 (3 Weeks — extended from 2, `S5-P0-1` = B) — 🔄 Phase 0 done, Gate 1 met 2026-12-10 ([`sprint_5_plan.md`](./sprint-5/sprint_5_plan.md))
-* **Debt Planner completion (carry-over from Sprint 4)**: Credit card debt linking (`linked_account_id`) with the loan balance **derived** from the card's ledger balance (ADR-0014, revision pending), stored repayment plans with staleness, planner chart, cross-currency loan payments (`S4-P0-4`).
+### Sprint 5 (3 Weeks — extended from 2, `S5-P0-1` = B) — ✅ Done (closed 2026-12-14; deployed from zero to `dev` 2026-12-12; merged to `main`; [`sprint_5_plan.md`](./sprint-5/sprint_5_plan.md))
+* **Debt Planner completion (carry-over from Sprint 4)**: Credit card debt linking (`linked_account_id`) with the loan balance **derived** from the card's ledger balance (ADR-0014 revision accepted), stored repayment plans with staleness, planner chart, cross-currency loan payments (`S4-P0-4`).
 * **ADR-0025 rollout**: `_date` renames (`paid_date`, `opened_date`), `deny_unknown_fields` on all request DTOs, Zod response-validation pilot on the Debt Planner.
 * **Currency & Exchange Rates Context**: `exchange_rate_fetcher` Lambda with pluggable `ExchangeRateProvider` trait fetching daily official rates from National Bank of Moldova (BNM) or ECB Frankfurter (ADR-0015, ADR-0016), including its daily EventBridge Scheduler rule.
-* *Stretch:* manual loan balance adjustments, plan history.
+* *Stretch (not done, back in the backlog):* manual loan balance adjustments, plan history.
+* *Also shipped:* Bash and PowerShell deploy scripts (`deployment/scripts/`).
 
-### Sprint 6 (4 Weeks)
+### Sprint 6 (4 Weeks) — ⏭️ Next (from `main`; carry-overs in [`sprint_5_plan.md` §9 and §11](./sprint-5/sprint_5_plan.md#11-sprint-5-close-out-2026-12-11))
 * **Recurring Payments Context**: Utilities, subscriptions, rent registry, and loan-bound insurance (`linked_loan_id`, ADR-0010); `LinkedObligationsReader` feeds insurance into `DebtServiceCost`.
 * **Monthly Budget & Governance**: `MonthlyBudget` lifecycle (`Draft` $\rightarrow$ `Active`) with Owner review, limit adjustments, and formal approval endpoint (`POST /budget/{y}/{m}/approve`, ADR-0013); True Disposable Surplus as the planner's default `extra_budget`.
 * **Future Planning Context**: Savings goals timelines and `GoalContribution` child entity tracking.

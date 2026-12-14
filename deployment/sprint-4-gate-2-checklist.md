@@ -77,7 +77,7 @@ export ENV="dev"
 export ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 
 aws dsql list-clusters --region "$REGION"          # find the dev cluster
-export DSQL_ID="<dev cluster identifier>"          # currently 4bublzlvvtnwjpmgtotwrulv7m (samconfig-services.toml)
+export DSQL_ID="<dev cluster identifier>"          # aws dsql list-clusters --region us-east-1
 export DSQL_ENDPOINT="$DSQL_ID.dsql.$REGION.on.aws"
 aws dsql get-cluster --identifier "$DSQL_ID" --region "$REGION"   # "status": "ACTIVE", tag Environment=dev
 ```

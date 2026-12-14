@@ -347,7 +347,7 @@ aws dsql get-cluster --identifier "$DSQL_ID" --region "$REGION"
 </details>
 
 > [!TIP]
-> For `dev`, record the cluster JSON in `backend/.aws-resources.md` (gitignored if kept local) and update `DsqlClusterIdentifier` in `backend/infrastructure/sam/samconfig-data.toml` and `samconfig-services.toml`.
+> For `dev`, record the cluster JSON in `backend/.aws-resources.md` (gitignored if kept local). Keep the `<YOUR_DSQL_CLUSTER_ID>` placeholder in `samconfig-data.toml` and `samconfig-services.toml`: the deploy commands pass the identifier with `--parameter-overrides`, and real AWS identifiers are never committed.
 
 ---
 
@@ -894,7 +894,7 @@ Environments bootstrapped before Sprint 4 need the **44** migrations (adding `de
 > [!IMPORTANT]
 > **Dev schema recreation required (one-time, dev only, `S4-P0-15` B; again for `IMP-0`, 2026-12-09, which added the `debt_loan_payments` columns in place).** Both Sprint 3 (`as_of TIMESTAMPTZ NOT NULL`) and Sprint 4 (consolidated baseline `CREATE TABLE` tables, `payment_due_day`, `debt_loans_same_currency`, non-null `debt_loan_payments` columns, and PK UUID v4/v7 `CHECK`s across 44 migrations / 26 async indexes) edited existing baseline `CREATE TABLE` migrations in place because Aurora DSQL cannot `ALTER COLUMN … SET NOT NULL` and no production data existed. Against an older cluster, `migrate_runner` fails checksum verification (`migration ... was previously applied but has been modified`). Recreate the schema cleanly:
 >
-> 1. **Recommended: new cluster.** Tear down the old one ([§5.3](#53-disable-deletion-protection--delete-aurora-dsql-cluster)) and create a new one ([Step 1](#step-1-provision-the-amazon-aurora-dsql-cluster)). Put the new identifier into `DsqlClusterIdentifier` in `samconfig-data.toml` and `samconfig-services.toml` (or pass it via `--parameter-overrides`), and into `DSQL_ID`/`DSQL_ENDPOINT` in your shell and `.env.{env}`.
+> 1. **Recommended: new cluster.** Tear down the old one ([§5.3](#53-disable-deletion-protection--delete-aurora-dsql-cluster)) and create a new one ([Step 1](#step-1-provision-the-amazon-aurora-dsql-cluster)). Pass the new identifier via `--parameter-overrides` (never commit it into the `samconfig-*.toml` files), and put it into `DSQL_ID`/`DSQL_ENDPOINT` in your shell and `.env.{env}`.
 > 2. **Alternative: keep the cluster.** As `admin`, drop every application table plus `_sqlx_migrations` (`DROP TABLE IF EXISTS … ;` one statement per table, children before parents), then continue below. Re-run Step 5 afterwards, because the table grants disappear with the tables.
 >
 > Then run steps 1–7 below, checking `"total_migrations":44,"applied_now":44,"already_applied":0,"active_async_jobs":0` on `migrate_runner` (step 2) and including `debt_planner_service` when deploying `services` (step 4).
