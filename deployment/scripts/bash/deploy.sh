@@ -205,9 +205,11 @@ step_grants() {
     hh_ok "familyledger_app mapped to the service role"
   fi
   # Append-only tables: SELECT + INSERT (exchange_rates is written by exchange_rate_fetcher).
-  run_sql -c "GRANT SELECT, INSERT ON TABLE exchange_rates, debt_repayment_plans, recurring_payment_records, goal_contributions TO familyledger_app;"
+  run_sql -c "GRANT SELECT, INSERT ON TABLE exchange_rates, debt_repayment_plans TO familyledger_app;"
   # Mutable / soft-deletable tables (never _sqlx_migrations); no DELETE: soft deletes only.
-  run_sql -c "GRANT SELECT, INSERT, UPDATE ON TABLE family_families, family_members, family_invite_tokens, payment_accounts, account_balance_snapshots, ledger_categories, ledger_transactions, debt_loan_kinds, debt_loans, debt_loan_payments, recurring_payments, budget_monthly_budgets, budget_envelopes, planning_savings_goals TO familyledger_app;"
+  # recurring_payment_records and goal_contributions take ledger ids, reversals and sweep
+  # bookkeeping as UPDATEs since Sprint 6 B0 (like debt_loan_payments).
+  run_sql -c "GRANT SELECT, INSERT, UPDATE ON TABLE family_families, family_members, family_invite_tokens, payment_accounts, account_balance_snapshots, ledger_categories, ledger_transactions, debt_loan_kinds, debt_loans, debt_loan_payments, recurring_payments, recurring_payment_records, budget_monthly_budgets, budget_envelopes, planning_savings_goals, goal_contributions TO familyledger_app;"
   run_sql -c "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES TO familyledger_app;"
   case "$(run_sql -tAc "SELECT * FROM sys.iam_pg_role_mappings")" in
     *"$role_arn"*) ;;

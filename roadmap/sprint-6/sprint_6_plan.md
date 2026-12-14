@@ -67,6 +67,8 @@ One developer with agent support, in dev-days (d). Sprint 5 delivered its ≈ 14
 
 Gate 0 is W0.1–W0.3 reported. B0 re-creates the `dev` schema, so W0 runs first or the human accepts losing the Sprint 5 test data.
 
+✅ **2026-12-14: the human accepted losing the `dev` test data; B0 starts before W0.** W0 still runs (on `main`, other workstation); its fixes (W0.4) land on `feature/sprint-6` after B0.
+
 ---
 
 ## 4. Workstream R — prefactoring before new contexts
@@ -216,5 +218,6 @@ Every new screen or dialog gets an interactive mock approved first. **Gate 3:** 
 | Branches | ✅ Done | `feature/sprint-6` cut from `main` in all three repos (2026-12-14). |
 | W0 — Sprint 5 verification on `main` | ⬜ Pending (human) | §3. |
 | Phase 0 — Decisions | ✅ Decisions taken 2026-12-14 (all A). ADR-0010, -0013, -0023 amendments accepted 2026-12-14; `RC`, `BG`, `SG` specs and `FM`/`LD`/`LN` rows drafted (`Draft`), cross-checked by an isolated review and fixed (insurance is not principal; no unreachable ledger rows; reversal event carries accounts; sweep generalised; module boundaries; one error code per check). Ledger source marker decided 2026-12-14 (A; `LD-48`–`LD-50`). Open questions in `RC`, `BG`, `SG`, `FM`, `LD`, `LN` answered by the human 2026-12-14 (all as recommended; recorded in each spec). All rules approved as written by the human 2026-12-14 (status flips per slice with tests). `LD-31` wording confirmed 2026-12-14. Doc-sync plan accepted 2026-12-14 (§5). ✅ Gate 1 passed. | §5. |
-| B0–B6 | ⬜ Not started | After Gate 1 (and Gate 0 for B0). |
+| B0 — Prefactoring | 🟡 In progress (2026-12-14, Gate 0 waived by the human). Done, uncommitted: R2 port shape (`obligations_by_loan`, one call per family) + `SurplusReader` / `LoanLinkReader` shapes; R3 modules `recurring` / `budget` / `planning` + `module_boundaries.rs` rows; R4 in-place migrations (PG16 suite green); R5 capabilities (`FM-35..43` Approved with tests) + recurring / budget / goals route-policy tables; three service skeletons (501 behind the real policies) in SAM, plus the missing debt `link` / `unlink` / `GET /loans/repayment-plan` events; B0 doc sync; `S6-P0-4` A error / event split (convention line in `specs/README.md` accepted by the human 2026-12-14): `FamilyError` / `AccountsError` / `LedgerError` / `DebtError` / `FxError` and `FamilyEvent` / `AccountsEvent` / `LedgerEvent` / `DebtEvent` wrapped by the root enums, `RepaymentError` for `debt::repayment`, wire format unchanged (event goldens, API code table). | Clippy and workspace tests green. |
+| B1–B6 | ⬜ Not started | After B0. |
 | U0–U4 | ⬜ Not started | Mocks first. |

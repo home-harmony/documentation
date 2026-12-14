@@ -56,7 +56,7 @@ flowchart TD
         DebtEvQueue["SQS: familyledger-debt-events-{env}\n(+ DLQ) <- LoanPaymentLedgerized / ReversalLedgerized"]
         DebtSweep["EventBridge Scheduler\nrate(15 minutes) reconciliation_sweep"]
         DebtEvFn["Lambda: familyledger-debt-events-{env}\n(DSQL_USER=familyledger_app)"]
-        FutureFns["Planned S5-S7 Lambdas:\nbudget, recurring,\nplanning, notif, fx"]
+        FutureFns["Sprint 6 Lambdas (B0 skeletons):\nrecurring, budget, planning;\nplanned S7: notif"]
         HttpApi --> FamilyFn
         HttpApi --> AccountsFn
         HttpApi --> LedgerFn
@@ -256,7 +256,7 @@ When pulling changes onto a workstation or CI runner that has **Docker**, **AWS 
    sam validate -t data-stream-template.yaml --lint
    sam validate -t services-template.yaml --lint
    ```
-5. **Step E — Cross-Compile All 9 ARM64 Lambda Binaries (`provided.al2023`, 7 packages)**:
+5. **Step E — Cross-Compile All 13 ARM64 Lambda Binaries (`provided.al2023`, 11 packages)**:
    ```bash
    cd ../..
    cargo lambda build --release --arm64 --package migrate_runner
@@ -265,6 +265,9 @@ When pulling changes onto a workstation or CI runner that has **Docker**, **AWS 
    cargo lambda build --release --arm64 --package accounts_service
    cargo lambda build --release --arm64 --package ledger_service        # outputs ledger_service + ledger_events
    cargo lambda build --release --arm64 --package debt_planner_service  # outputs debt_planner_service + debt_events
+   cargo lambda build --release --arm64 --package recurring_service     # Sprint 6 B0 skeleton (501 until B1)
+   cargo lambda build --release --arm64 --package budget_service        # Sprint 6 B0 skeleton (501 until B3)
+   cargo lambda build --release --arm64 --package planning_service      # Sprint 6 B0 skeleton (501 until B5)
    cargo lambda build --release --arm64 --package snapshot_worker
    cargo lambda build --release --arm64 --package exchange_rate_fetcher
    ```
@@ -586,9 +589,12 @@ cargo lambda build --release --arm64 --package family_service
 cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
 cargo lambda build --release --arm64 --package debt_planner_service
+cargo lambda build --release --arm64 --package recurring_service
+cargo lambda build --release --arm64 --package budget_service
+cargo lambda build --release --arm64 --package planning_service
 cargo lambda build --release --arm64 --package snapshot_worker
 cargo lambda build --release --arm64 --package exchange_rate_fetcher
-# (Future Sprints 6-7: build additional lambda packages before deploying services-template.yaml)
+# (Future Sprint 7: build additional lambda packages before deploying services-template.yaml)
 
 Set-Location $SAM_DIR
 sam validate -t services-template.yaml --lint
@@ -610,6 +616,9 @@ cargo lambda build --release --arm64 --package family_service
 cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
 cargo lambda build --release --arm64 --package debt_planner_service
+cargo lambda build --release --arm64 --package recurring_service
+cargo lambda build --release --arm64 --package budget_service
+cargo lambda build --release --arm64 --package planning_service
 cargo lambda build --release --arm64 --package snapshot_worker
 cargo lambda build --release --arm64 --package exchange_rate_fetcher
 
@@ -828,6 +837,9 @@ cargo lambda build --release --arm64 --package family_service
 cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
 cargo lambda build --release --arm64 --package debt_planner_service
+cargo lambda build --release --arm64 --package recurring_service
+cargo lambda build --release --arm64 --package budget_service
+cargo lambda build --release --arm64 --package planning_service
 cargo lambda build --release --arm64 --package snapshot_worker
 cargo lambda build --release --arm64 --package exchange_rate_fetcher
 
@@ -850,6 +862,9 @@ cargo lambda build --release --arm64 --package family_service
 cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
 cargo lambda build --release --arm64 --package debt_planner_service
+cargo lambda build --release --arm64 --package recurring_service
+cargo lambda build --release --arm64 --package budget_service
+cargo lambda build --release --arm64 --package planning_service
 cargo lambda build --release --arm64 --package snapshot_worker
 cargo lambda build --release --arm64 --package exchange_rate_fetcher
 
@@ -942,7 +957,7 @@ sam delete --stack-name "familyledger-data-$ENV"     --region $REGION --no-promp
 # (Empty S3 SPA bucket if non-empty — see Section 5.2)
 sam delete --stack-name "familyledger-core-$ENV"     --region $REGION --no-prompts
 
-# 2. Rebuild all 10 ARM64 Lambdas (across 8 workspace packages)
+# 2. Rebuild all 13 ARM64 Lambdas (across 11 workspace packages)
 Set-Location $BACKEND_DIR
 cargo lambda build --release --arm64 --package cognito_pre_signup
 cargo lambda build --release --arm64 --package migrate_runner
@@ -950,6 +965,9 @@ cargo lambda build --release --arm64 --package family_service
 cargo lambda build --release --arm64 --package accounts_service
 cargo lambda build --release --arm64 --package ledger_service
 cargo lambda build --release --arm64 --package debt_planner_service
+cargo lambda build --release --arm64 --package recurring_service
+cargo lambda build --release --arm64 --package budget_service
+cargo lambda build --release --arm64 --package planning_service
 cargo lambda build --release --arm64 --package snapshot_worker
 cargo lambda build --release --arm64 --package exchange_rate_fetcher
 
@@ -970,9 +988,9 @@ sam delete --stack-name "familyledger-data-$ENV"     --region "$REGION" --no-pro
 # (Empty the S3 SPA bucket first if non-empty — see §5.2)
 sam delete --stack-name "familyledger-core-$ENV"     --region "$REGION" --no-prompts
 
-# 2. Rebuild all 10 ARM64 Lambdas (across 8 workspace packages)
+# 2. Rebuild all 13 ARM64 Lambdas (across 11 workspace packages)
 cd "$BACKEND_DIR"
-for pkg in cognito_pre_signup migrate_runner family_service accounts_service ledger_service debt_planner_service snapshot_worker exchange_rate_fetcher; do
+for pkg in cognito_pre_signup migrate_runner family_service accounts_service ledger_service debt_planner_service recurring_service budget_service planning_service snapshot_worker exchange_rate_fetcher; do
   cargo lambda build --release --arm64 --package "$pkg"
 done
 

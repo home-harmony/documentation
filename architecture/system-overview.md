@@ -78,9 +78,9 @@ flowchart TD
 | `accounts_service` | Payment accounts (cards, bank, cash), monthly balance snapshots | API Gateway, EventBridge Scheduler |
 | `ledger_service` | Transactions, amendments/reversals, P2P transfers, cash withdrawals | API Gateway, EventBridge (`LoanPaymentRecorded`) |
 | `debt_planner_service` | Loans, custom loan kinds, payments, avalanche/snowball plan generation | API Gateway, EventBridge (`LoanPaymentLedgerized`, `LoanPaymentReversalLedgerized`), EventBridge Scheduler (reconciliation sweep) |
-| `recurring_service` | Fixed bills, subscriptions, rent, loan-bound insurance, committed amounts | API Gateway, EventBridge (`LoanPaidOff`) |
-| `budget_service` | Monthly budgets, draft approval flow, envelope tracking, alert thresholds | API Gateway, EventBridge Scheduler, EventBridge (`TransactionRecorded`) |
-| `planning_service` | Goal-based savings timelines and contribution tracking | API Gateway, EventBridge |
+| `recurring_service` | Fixed bills, subscriptions, rent, loan-bound insurance, committed amounts. *Sprint 6 B0 skeleton: the routes of `RECURRING_ROUTE_POLICIES` (`api/src/auth.rs`) are mounted behind the real auth middleware and answer `501 NOT_IMPLEMENTED` until B1–B2.* | API Gateway; planned: EventBridge (`LoanPaidOff`) |
+| `budget_service` | Monthly budgets, draft approval flow, envelope tracking, alert thresholds. *Sprint 6 B0 skeleton: `BUDGET_ROUTE_POLICIES`, `501 NOT_IMPLEMENTED` until B3–B4.* | API Gateway; planned: EventBridge Scheduler, EventBridge (`TransactionRecorded`) |
+| `planning_service` | Goal-based savings timelines and contribution tracking. *Sprint 6 B0 skeleton: `GOALS_ROUTE_POLICIES`, `501 NOT_IMPLEMENTED` until B5.* | API Gateway; planned: EventBridge |
 | `notification_service` | Web push & FCM push notifications | EventBridge, Scheduler |
 | `exchange_rate_fetcher` | Daily rate fetching (BNM / ECB Frankfurter) $\rightarrow$ upserts `exchange_rates` | EventBridge Scheduler (daily) |
 | `migrate_runner` | Runs embedded SQLx schema migrations on deploy | Direct Invoke (CI/CD) |

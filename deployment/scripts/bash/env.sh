@@ -40,10 +40,11 @@ export EXPECTED_TESTS_IGNORED="${EXPECTED_TESTS_IGNORED:-68}"
 export EXPECTED_PG_PASSED="${EXPECTED_PG_PASSED:-68}"
 export COVERAGE_THRESHOLD="${COVERAGE_THRESHOLD:-95}"
 
-# The 8 Lambda packages (10 binaries: ledger_service also builds ledger_events,
-# debt_planner_service also builds debt_events).
-HH_LAMBDA_PACKAGES="migrate_runner cognito_pre_signup family_service accounts_service ledger_service debt_planner_service snapshot_worker exchange_rate_fetcher"
-HH_LAMBDA_BINARIES="accounts_service cognito_pre_signup debt_events debt_planner_service exchange_rate_fetcher family_service ledger_events ledger_service migrate_runner snapshot_worker"
+# The 11 Lambda packages (13 binaries: ledger_service also builds ledger_events,
+# debt_planner_service also builds debt_events). recurring_service, budget_service and
+# planning_service are Sprint 6 (B0 skeletons answering 501 until their slices land).
+HH_LAMBDA_PACKAGES="migrate_runner cognito_pre_signup family_service accounts_service ledger_service debt_planner_service snapshot_worker exchange_rate_fetcher recurring_service budget_service planning_service"
+HH_LAMBDA_BINARIES="accounts_service budget_service cognito_pre_signup debt_events debt_planner_service exchange_rate_fetcher family_service ledger_events ledger_service migrate_runner planning_service recurring_service snapshot_worker"
 
 # ── Output ──────────────────────────────────────────────────────────────────────────────
 hh_step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }

@@ -29,9 +29,20 @@
 | Payment Cards & Accounts | `accounts` | `shared_kernel` |
 | Ledger Core | `ledger` | `shared_kernel`, `accounts` |
 | Debt Planner *(Sprint 4, B0)* | `debt` | `shared_kernel`, `accounts`, `ledger` |
-| Debt Planner — payoff engine *(Sprint 4, B7)* | `debt::repayment` (sub-module) | `shared_kernel` and the crate-root `errors` module (`DomainError`) only |
+| Debt Planner — payoff engine *(Sprint 4, B7)* | `debt::repayment` (sub-module) | `shared_kernel` only (own `RepaymentError` since Sprint 6 B0) |
+| Currency & Exchange Rates *(Sprint 5)* | `fx` | `shared_kernel` |
+| Recurring Payments *(Sprint 6, B0)* | `recurring` | `shared_kernel`, `accounts`, `ledger` |
+| Budget & Limits *(Sprint 6, B0)* | `budget` | `shared_kernel`, `ledger`, `recurring`, `debt` |
+| Future Planning *(Sprint 6, B0)* | `planning` | `shared_kernel`, `accounts`, `ledger` |
 
-`ledger` never imports `debt`. Other contexts are not yet implemented; each will get a sibling module following the same rule.
+`ledger` never imports `debt`; `debt` never imports `recurring`, `budget` or `planning` (ADR-0023 amendment 2026-12-14). All rows are enforced by `domain/tests/module_boundaries.rs`. Notifications has no module yet.
+
+**Errors and events per context** (Sprint 6 B0, `S6-P0-4` A): each module owns `errors.rs` (`FamilyError`, `AccountsError`, `LedgerError`, `DebtError`, `FxError`) and, where it emits events, `events.rs` (`FamilyEvent`, `AccountsEvent`, `LedgerEvent`, `DebtEvent`). The crate-root `DomainError` keeps the shared variants (money, currency, account/category lookups, idempotency, role, invariant, internal) and wraps the rest as `DomainError::Debt(DebtError::…)` etc.; the root `DomainEvent` is an untagged wrapper (`DomainEvent::Ledger(LedgerEvent::…)`). Wire codes and event JSON are unchanged (`event_wire_format` goldens, `api/src/errors.rs` table). An event belongs to the context that **emits** it: `LoanPaymentLedgerized` and `LoanPaymentReversalLedgerized` are `LedgerEvent`s, because the ledger builds them and does not import `debt`. The root modules import context modules only for the wrapper variants (`module_boundaries.rs`). Specs keep writing `DomainError::X` / `DomainEvent::X`, which means the variant wherever it lives ([`specs/README.md`](../../backend/specs/README.md)).
+
+*Sprint 6 B0*: `recurring`, `budget` and `planning` are skeletons (aggregates land in B1, B3 and B5). Cross-context reads go through consumer-owned ports, implemented in `infrastructure`:
+- `debt::ports::LinkedObligationsReader::obligations_by_loan(family_id) -> HashMap<LoanId, NonNegativeMoney>` — monthly linked-insurance share per loan, one call per family (a loan without insurance is absent, read as `0`). Wired today as the stub `ZeroLinkedObligationsReader` (empty map) until B2.
+- `debt::ports::SurplusReader::current_month_surplus(family_id, today) -> Option<SurplusView>` — the current month's TDS for the planner, so `debt` does not import `budget`. Shape only; implementation B4.
+- `recurring::ports::LoanLinkReader::linked_loan(family_id, loan_id) -> Option<LinkedLoanView>` — the loan an insurance links to, as `recurring`'s own view (never `debt::Loan`). Shape only; implementation B2.
 
 ---
 
@@ -57,18 +68,24 @@ User identity mapping from AWS Cognito `sub`, family workspace aggregate root, a
 - `ViewLoans` — see loans and debt repayment plans (writing loans and kinds needs `FamilyMemberCapability::ManageLoans`, Owner/Member only — Sprint 4)
 - `ViewBudget` — see monthly budget and envelopes
 - `ViewReports` — see analytics and family-level summaries
+- `ViewRecurring` — see recurring payments and their records *(Sprint 6, `FM-35`)*
+- `ViewGoals` — see savings goals and their contributions *(Sprint 6, `FM-38`)*
 
-Role-fixed `FamilyMemberCapability` rights (never delegatable to `Role::Guest`):
+Role-fixed `FamilyMemberCapability` rights (never delegatable to `Role::Guest`; the role-locked names are rejected as `GuestPermission` values, `FM-42`):
 - `ViewFamilyWorkspace` — read family profile and active member roster (all active members)
 - `ManageFamily` — update family profile, invite members, change roles, remove members (`Owner` only)
 - `ManageAnyAccount` — register, update, or soft-delete any member's payment account (`Owner` only)
 - `ManageLoans` — create/edit/delete loans and custom loan kinds (`Owner` / `Member` only — Sprint 4)
+- `ManageRecurring` — create/edit/delete recurring payments, record and reverse their payments (`Owner` / `Member` — Sprint 6, `FM-36`)
+- `ManageBudget` — create the monthly budget draft, edit its envelopes, approve it (`Owner` only — Sprint 6, `FM-37`, ADR-0013)
+- `ManageGoals` — create/edit/delete savings goals (`Owner` / `Member` — Sprint 6, `FM-39`)
+- `ContributeToGoal` — record and reverse goal contributions (`Owner` / `Member` / `Child`; account recording rights apply on top — Sprint 6, `FM-40`)
 
 Predefined roles have fixed capability sets (not configurable; resolved once into `FamilyActor`):
-- **`Owner`**: all 8 ledger/view capabilities + `ViewFamilyWorkspace` + `ManageFamily` + `ManageAnyAccount` + `ManageLoans` *(Sprint 4)*
-- **`Member`**: all 8 ledger/view capabilities + `ViewFamilyWorkspace` + `ManageLoans` *(Sprint 4)*
-- **`Child`**: `RecordOwnTransactions` + `ManageOwnAccounts` (own accounts only) + `ViewFamilyWorkspace`
-- **`Guest`**: `ViewFamilyWorkspace` + Owner-configured subset of the 8 `GuestPermission` flags, set at invite time (stored as JSON array on `FamilyMember`; UI label `"Guest"` / `«Гость»`).
+- **`Owner`**: all 10 ledger/view capabilities + `ViewFamilyWorkspace` + `ManageFamily` + `ManageAnyAccount` + `ManageLoans` *(Sprint 4)* + `ManageRecurring` + `ManageBudget` + `ManageGoals` + `ContributeToGoal` *(Sprint 6)*
+- **`Member`**: all 10 ledger/view capabilities + `ViewFamilyWorkspace` + `ManageLoans` *(Sprint 4)* + `ManageRecurring` + `ManageGoals` + `ContributeToGoal` *(Sprint 6)*
+- **`Child`**: `RecordOwnTransactions` + `ManageOwnAccounts` (own accounts only) + `ViewFamilyWorkspace` + `ViewGoals` + `ContributeToGoal` *(Sprint 6)*
+- **`Guest`**: `ViewFamilyWorkspace` + Owner-configured subset of the 10 `GuestPermission` flags, set at invite time (stored as JSON array on `FamilyMember`; UI label `"Guest"` / `«Гость»`).
 *(Composite HTTP route-entry gates such as `AnyOf([ViewAllAccounts, ManageOwnAccounts])` live in `api::auth::RouteAccessPolicy`, outside `domain`.)*
 
 ---
@@ -146,10 +163,10 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
 
 ### Code layout *(Sprint 4, implemented — B0 scaffolded it; ADR-0023)*
 - `domain/src/debt/`: `loan_kind.rs` (`LoanKind`), `loan.rs` (`Loan`), `loan_payment.rs` (its `LoanPayment` child, `PaymentPurpose`), `ports.rs`, `value_objects/` (`LoanName`, `LenderName`, `LoanKindName`, `AnnualInterestRate`, `LoanStatus`), `repayment/` (payoff engine: `RepaymentPlanCalculator`, `Strategy`, `MonthlyProjection`, `LoanPayoffSummary`, `PlanSummary`, `PlanResult`).
-- Imports: `debt` → `shared_kernel`, `accounts`, `ledger`; `debt::repayment` → `shared_kernel` and the crate-root `errors` module (`DomainError`) only; `ledger` never imports `debt` (enforced by `domain/tests/module_boundaries.rs`).
+- Imports: `debt` → `shared_kernel`, `accounts`, `ledger`; `debt::repayment` → `shared_kernel` only (it returns its own `RepaymentError`; `debt/errors.rs` converts it to `DomainError`, and `RepaymentPlanCalculator::simulate` / `debt::compute_monthly_interest` keep returning `DomainError` — Sprint 6 B0); `ledger` never imports `debt` (enforced by `domain/tests/module_boundaries.rs`).
 - Reused ports (not copied): `ledger::{AccountAccessReader, ExchangeRateReader, FamilyCurrencyReader}`, `accounts::AccountKind`, and `ledger::authorize_account_recording(actor: FamilyActor, account: &AccountAccess)` (`LD-12`/`LD-21`) for the payer-account check.
-- Debt-owned ports in `debt::ports`: `LoanKindRepository`, `LoanRepository`, `LinkedObligationsReader` (returns `0` until Sprint 5). Sprint 5 adds `LinkedAccountBalanceReader` (B1: card balances for many cards in one read-only transaction) and `RepaymentPlanRepository` (B2: append-only plan storage, newest per strategy). Both are implemented by `DsqlLoanRepository`.
-- Debt errors and events stay in the crate-root `DomainError` / `DomainEvent` (`S4-P0-17`).
+- Debt-owned ports in `debt::ports`: `LoanKindRepository`, `LoanRepository`, `LinkedObligationsReader` (stub `ZeroLinkedObligationsReader` returns an empty map until Sprint 6 B2), `SurplusReader` (Sprint 6 B0, shape only). Sprint 5 adds `LinkedAccountBalanceReader` (B1: card balances for many cards in one read-only transaction) and `RepaymentPlanRepository` (B2: append-only plan storage, newest per strategy). Both are implemented by `DsqlLoanRepository`.
+- Debt errors and events: `debt::DebtError` and `debt::DebtEvent`, wrapped by the crate-root `DomainError::Debt` / `DomainEvent::Debt` (Sprint 6 B0, `S6-P0-4` A; until then in the root enums, `S4-P0-17`). The ledger's replies `LoanPaymentLedgerized` / `LoanPaymentReversalLedgerized` are `ledger::LedgerEvent`s.
 - Service: `lambdas/debt_planner_service` (Axum HTTP API) with a second bin `debt_events` (consumes `LoanPaymentLedgerized` / `LoanPaymentReversalLedgerized`, runs the 15-minute reconciliation sweep). `ledger_service` gets a `ledger_events` bin that turns `LoanPaymentRecorded` / `LoanPaymentReversed` into ledger rows.
 
 ### Aggregates, Entities & Read Models

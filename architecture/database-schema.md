@@ -140,6 +140,10 @@ CREATE TABLE ledger_transactions (
   created_at                  TIMESTAMPTZ   NOT NULL DEFAULT now(),
   idempotency_key             UUID          NOT NULL,
   deleted_at                  TIMESTAMPTZ,
+  source_type                 VARCHAR(20)   CHECK (source_type IN ('recurring_record','goal_contribution')), -- Sprint 6 (B0): row created from another context's record (LD-48)
+  source_id                   UUID,                                       -- Sprint 6 (B0): RecurringPaymentRecordId or GoalContributionId
+  CONSTRAINT ledger_transactions_source_pair
+    CHECK ((source_type IS NULL) = (source_id IS NULL)),                  -- Sprint 6 (B0)
   UNIQUE (family_id, id),
   UNIQUE (family_id, idempotency_key),
   FOREIGN KEY (family_id, recorded_by) REFERENCES family_members(family_id, id),
@@ -148,6 +152,8 @@ CREATE TABLE ledger_transactions (
   FOREIGN KEY (family_id, amendment_of_id) REFERENCES ledger_transactions(family_id, id)
 );
 ```
+
+*Sprint 6 (`B0`, 2026-12-14, `IMP-0`)*: `source_type` / `source_id` and their pair CHECK were added **in place** to `20260616000007_create_ledger_transactions.sql`. No code writes them yet; from B1 the ledger sets them on rows it creates from a recurring payment record or a goal contribution (`LD-48`).
 
 ---
 
@@ -257,6 +263,8 @@ CREATE TABLE debt_repayment_plans (
   strategy              VARCHAR(20)   NOT NULL CHECK (strategy IN ('avalanche','snowball')),
   extra_budget_value    NUMERIC(19,4) NOT NULL,
   extra_budget_currency CHAR(3)       NOT NULL,
+  extra_budget_source   VARCHAR(16)   NOT NULL DEFAULT 'request'
+    CHECK (extra_budget_source IN ('request','budget_active','budget_draft')),  -- Sprint 6 (B0): where extra_budget came from (LN-63)
   plan_currency         CHAR(3)       NOT NULL,  -- Sprint 5 (B0): family home currency at generation time
   portfolio_hash        CHAR(64)      NOT NULL,  -- Sprint 5 (B0): SHA-256 hex over the plan inputs (LN-53)
   generated_at          TIMESTAMPTZ   NOT NULL DEFAULT now(),
@@ -268,6 +276,8 @@ CREATE TABLE debt_repayment_plans (
 ```
 
 *Unused in Sprint 4*: repayment plans were computed on demand by `POST /loans/repayment-plan/generate` and not stored (`S4-P0-13` B). Sprint 5 B2 stores one row per call (`LN-52`); `is_stale` is computed on read by comparing `portfolio_hash` with the current portfolio (`LN-53`), so it is not a column. `projection` holds the whole serialized `PlanResult` (summary, baseline, per-loan summaries, monthly projections, excluded loans, and since B3 the `exchange_rates` used with their `rate_date`; older rows without that key read as an empty list); the migration's inline comment (`Vec<MonthlyProjection>`) predates B2 and is left as is, because editing an applied migration changes its checksum. `estimated_payoff_date` is the last day of the strategy's payoff month (`NULL` past the 600-month horizon) and `interest_saved_value` copies `interest_saved`.
+
+*Sprint 6 (`B0`, 2026-12-14, `IMP-0`)*: `extra_budget_source` was added **in place**; no code writes it yet, so every row takes the default `'request'` until B4 derives `extra_budget` from the budget (`LN-63`).
 
 ---
 
@@ -284,8 +294,8 @@ CREATE TABLE recurring_payments (
   amount_currency      CHAR(3)       NOT NULL,
   is_variable_amount   BOOLEAN       NOT NULL DEFAULT false,
   frequency            VARCHAR(20)   NOT NULL CHECK (frequency IN ('monthly','quarterly','annual','irregular')),
-  frequency_config     JSONB         NOT NULL DEFAULT '{}'::jsonb,  -- JSON config
-  payment_account_id   UUID,
+  frequency_config     JSONB         NOT NULL DEFAULT '{}'::jsonb,  -- {"due_day": 1..28 | "last", "anchor_month"?: 1..12}; '{}' for irregular (S6-P0-6)
+  payment_account_id   UUID          NOT NULL,                       -- Sprint 6 (B0): recording needs an account (RC Q1)
   category_id          UUID          NOT NULL REFERENCES ledger_categories(id),
   linked_loan_id       UUID,
   next_due_date        DATE,
@@ -307,15 +317,31 @@ CREATE TABLE recurring_payment_records (
   family_id               UUID          NOT NULL REFERENCES family_families(id),
   actual_amount_value     NUMERIC(19,4) NOT NULL,
   actual_amount_currency  CHAR(3)       NOT NULL,
-  paid_date                 DATE          NOT NULL,
+  paid_date               DATE          NOT NULL,
+  payment_account_id      UUID          NOT NULL,          -- Sprint 6 (B0): copied from the item at record time
+  category_id             UUID          NOT NULL REFERENCES ledger_categories(id),  -- Sprint 6 (B0): snapshot of the item's category
+  recorded_by             UUID          NOT NULL,          -- Sprint 6 (B0)
+  prev_next_due_date      DATE,                            -- Sprint 6 (B0): restored on reversal; NULL for irregular (S6-P0-6)
   linked_transaction_id   UUID,
   created_at              TIMESTAMPTZ   NOT NULL DEFAULT now(),
   idempotency_key         UUID          NOT NULL,
+  reversed_at             TIMESTAMPTZ,                     -- Sprint 6 (B0)
+  reversed_by             UUID,                            -- Sprint 6 (B0)
+  reversal_transaction_id UUID,                            -- Sprint 6 (B0)
+  ledger_attempts         SMALLINT      NOT NULL DEFAULT 0 CHECK (ledger_attempts >= 0),  -- Sprint 6 (B0): reconciliation sweep (RC-33, RC-34)
+  last_republished_at     TIMESTAMPTZ,                     -- Sprint 6 (B0)
+  ledger_failed_at        TIMESTAMPTZ,                     -- Sprint 6 (B0)
   UNIQUE (family_id, idempotency_key),
   FOREIGN KEY (family_id, recurring_payment_id) REFERENCES recurring_payments(family_id, id),
-  FOREIGN KEY (family_id, linked_transaction_id) REFERENCES ledger_transactions(family_id, id)
+  FOREIGN KEY (family_id, payment_account_id) REFERENCES payment_accounts(family_id, id),        -- Sprint 6 (B0)
+  FOREIGN KEY (family_id, recorded_by) REFERENCES family_members(family_id, id),                 -- Sprint 6 (B0)
+  FOREIGN KEY (family_id, reversed_by) REFERENCES family_members(family_id, id),                 -- Sprint 6 (B0)
+  FOREIGN KEY (family_id, linked_transaction_id) REFERENCES ledger_transactions(family_id, id),
+  FOREIGN KEY (family_id, reversal_transaction_id) REFERENCES ledger_transactions(family_id, id) -- Sprint 6 (B0)
 );
 ```
+
+*Sprint 6 (`B0`, 2026-12-14, `IMP-0`)*: the marked columns and FKs of both tables were added **in place** to `20260616000012`–`20260616000013` (the dev schema must be re-created; still **46** migrations / **28** async indexes). The record's sweep columns mirror `debt_loan_payments` (`LN-51`). The tables have no repository yet (B1).
 
 ---
 
@@ -331,10 +357,12 @@ CREATE TABLE budget_monthly_budgets (
   total_income_currency       CHAR(3)       NOT NULL,
   status                      VARCHAR(20)   NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','active')),
   created_at                  TIMESTAMPTZ   NOT NULL DEFAULT now(),
+  created_by                  UUID          NOT NULL,  -- Sprint 6 (B0): the Owner who created the draft (S6-P0-7)
   approved_at                 TIMESTAMPTZ,
   approved_by                 UUID,
   UNIQUE (family_id, year_month),
   UNIQUE (family_id, id),
+  FOREIGN KEY (family_id, created_by) REFERENCES family_members(family_id, id),  -- Sprint 6 (B0)
   FOREIGN KEY (family_id, approved_by) REFERENCES family_members(family_id, id)
 );
 ```
@@ -346,6 +374,7 @@ CREATE TABLE budget_envelopes (
   family_id           UUID          NOT NULL REFERENCES family_families(id),
   budget_id           UUID          NOT NULL,
   category_id         UUID          NOT NULL REFERENCES ledger_categories(id),
+  kind                VARCHAR(16)   NOT NULL CHECK (kind IN ('committed','discretionary')),  -- Sprint 6 (B0, S6-P0-8)
   limit_amount_value  NUMERIC(19,4) NOT NULL,
   limit_currency      CHAR(3)       NOT NULL,
   order_index         SMALLINT      NOT NULL DEFAULT 0,
@@ -383,15 +412,32 @@ CREATE TABLE goal_contributions (
   family_id             UUID          NOT NULL REFERENCES family_families(id),
   amount_value          NUMERIC(19,4) NOT NULL,
   amount_currency       CHAR(3)       NOT NULL,
-  contributed_date        DATE          NOT NULL,
+  contributed_date      DATE          NOT NULL,
+  source_account_id     UUID,                              -- Sprint 6 (B0): NULL = money not taken from a family account
+  destination_account_id UUID,                             -- Sprint 6 (B0): snapshot of the goal's linked_account_id at record time
+  recorded_by           UUID          NOT NULL,            -- Sprint 6 (B0)
+  note                  VARCHAR(200),                      -- Sprint 6 (B0, S6-P0-11)
   linked_transaction_id UUID,
   created_at            TIMESTAMPTZ   NOT NULL DEFAULT now(),
   idempotency_key       UUID          NOT NULL,
+  reversed_at           TIMESTAMPTZ,                       -- Sprint 6 (B0)
+  reversed_by           UUID,                              -- Sprint 6 (B0)
+  reversal_transaction_id UUID,                            -- Sprint 6 (B0)
+  ledger_attempts       SMALLINT      NOT NULL DEFAULT 0 CHECK (ledger_attempts >= 0),  -- Sprint 6 (B0): reconciliation sweep (SG-35, SG-36)
+  last_republished_at   TIMESTAMPTZ,                       -- Sprint 6 (B0)
+  ledger_failed_at      TIMESTAMPTZ,                       -- Sprint 6 (B0)
   UNIQUE (family_id, idempotency_key),
   FOREIGN KEY (family_id, goal_id) REFERENCES planning_savings_goals(family_id, id),
-  FOREIGN KEY (family_id, linked_transaction_id) REFERENCES ledger_transactions(family_id, id)
+  FOREIGN KEY (family_id, source_account_id) REFERENCES payment_accounts(family_id, id),         -- Sprint 6 (B0)
+  FOREIGN KEY (family_id, destination_account_id) REFERENCES payment_accounts(family_id, id),    -- Sprint 6 (B0)
+  FOREIGN KEY (family_id, recorded_by) REFERENCES family_members(family_id, id),                 -- Sprint 6 (B0)
+  FOREIGN KEY (family_id, reversed_by) REFERENCES family_members(family_id, id),                 -- Sprint 6 (B0)
+  FOREIGN KEY (family_id, linked_transaction_id) REFERENCES ledger_transactions(family_id, id),
+  FOREIGN KEY (family_id, reversal_transaction_id) REFERENCES ledger_transactions(family_id, id) -- Sprint 6 (B0)
 );
 ```
+
+*Sprint 6 (`B0`, 2026-12-14, `IMP-0`)*: `budget_monthly_budgets.created_by`, `budget_envelopes.kind` and the marked `goal_contributions` columns and FKs were added **in place** to `20260616000014`, `20260616000015` and `20260616000017` (the dev schema must be re-created; still **46** migrations / **28** async indexes). The tables have no repository yet (budget B3, goals B5).
 
 ---
 
@@ -453,7 +499,7 @@ CREATE INDEX ASYNC idx_loan_payments_pending_reversal ON debt_loan_payments (rev
 -- 6. Recurring Payments
 CREATE INDEX ASYNC idx_recurring_family ON recurring_payments (family_id, is_active);
 CREATE INDEX ASYNC idx_recurring_due ON recurring_payments (next_due_date) WHERE is_active = true;
-CREATE INDEX ASYNC idx_recurring_linked_loan ON recurring_payments (linked_loan_id) WHERE linked_loan_id IS NOT NULL;
+CREATE INDEX ASYNC idx_recurring_linked_loan ON recurring_payments (linked_loan_id) WHERE linked_loan_id IS NOT NULL AND deleted_at IS NULL; -- Sprint 6 B0: live links only (ADR-0010 amendment)
 CREATE INDEX ASYNC idx_recurring_records ON recurring_payment_records (recurring_payment_id, paid_date);
 
 -- 7. Savings Goals
