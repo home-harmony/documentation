@@ -10,6 +10,19 @@ It does not repeat the long command listings. It puts the existing runbooks in o
 
 Commands are Bash / Zsh; the runbook has PowerShell for every step. **Stop at the first step that does not give the expected result**, note the step, command and exact output, and do not continue to the next part.
 
+> [!TIP]
+> **Scripted path.** Parts A–D are also scripts, in Bash and PowerShell, in [`scripts/`](./scripts/README.md). They check the expected values of each step and stop at the first difference. Make the Part 0 decisions first, then run from `documentation/`:
+>
+> | Part | Bash | PowerShell |
+> | :--- | :--- | :--- |
+> | A | `deployment/scripts/bash/check-tools.sh` | `deployment/scripts/powershell/check-tools.ps1` |
+> | B | `deployment/scripts/bash/gates.sh` | `deployment/scripts/powershell/gates.ps1` |
+> | C | `deployment/scripts/bash/teardown.sh` | `deployment/scripts/powershell/teardown.ps1` |
+> | D | `deployment/scripts/bash/deploy.sh --skip-spa-checks` (add `--callback localhost` if you chose localhost in 0.4) | `deployment/scripts/powershell/deploy.ps1 -SkipSpaChecks` (`-Callback localhost`) |
+> | E | `source deployment/scripts/bash/env.sh`, then [`smoke-tests.md`](./smoke-tests.md); afterwards `deployment/scripts/bash/cognito-client.sh delete-test-users` and `… verify` | `. deployment/scripts/powershell/env.ps1`, then the smoke tests; afterwards `deployment/scripts/powershell/cognito-client.ps1 delete-test-users` and `… verify` |
+>
+> The sections below stay the reference for what each step does and what to do when it fails.
+
 | Part | What | Time |
 | :--- | :--- | :--- |
 | 0 | Decisions before you start | 5 min |
@@ -66,7 +79,7 @@ cargo install cargo-llvm-cov cargo-audit
 # Docker Desktop or Rancher Desktop: install from the vendor and start it
 ```
 
-Windows and Linux: [runbook §2.1](./aws-deployment-and-teardown.md#21-local-toolchain-backend--frontend) lists the package managers. Then check every tool answers:
+Windows and Linux: [runbook §2.1](./aws-deployment-and-teardown.md#21-local-toolchain-backend--frontend) lists the package managers. Then check every tool answers (or run [`check-tools`](./scripts/README.md) after A.3):
 
 ```bash
 git --version; cargo --version; cargo lambda --version; zig version; cargo llvm-cov --version
@@ -106,7 +119,7 @@ Expected (or later commits on `feature/sprint-5`):
 
 ### A.4 Session variables
 
-Open one shell for all of Parts B–E and keep it open (later steps reuse variables):
+Open one shell for all of Parts B–E and keep it open (later steps reuse variables). `source deployment/scripts/bash/env.sh` (PowerShell: `. deployment/scripts/powershell/env.ps1`) sets the same variables and loads the stack outputs that exist:
 
 ```bash
 export WORKSPACE="$HOME/RustProjects/home-harmony"
@@ -124,7 +137,7 @@ cfn_output() { aws cloudformation describe-stacks --stack-name "$1" --region "$R
 
 ## B. Offline gates and builds
 
-Nothing here touches AWS except `sam validate`.
+Nothing here touches AWS except `sam validate`. Scripted: [`gates`](./scripts/README.md) runs B.1–B.6 and saves the coverage report.
 
 | Step | Do | Expected |
 | :--- | :--- | :--- |
@@ -140,6 +153,8 @@ Save the coverage report for the PR: `SQLX_OFFLINE=true cargo llvm-cov -p domain
 ---
 
 ## C. Tear down the existing environment
+
+Scripted: [`teardown`](./scripts/README.md) runs C.1–C.6 after you type the account id (`--keep-cluster` / `-KeepCluster` for the choice in 0.3).
 
 ### C.1 See what exists
 
@@ -184,6 +199,8 @@ Leave the `aws-sam-cli-managed-default` stack ([runbook §5.4](./aws-deployment-
 ---
 
 ## D. Deploy from zero
+
+Scripted: [`deploy`](./scripts/README.md) runs D.1–D.10 as the steps `build cluster core data migrate grants services outputs checks fetch spa`. D.9's second `core` pass (callback on CloudFront) runs inside the `core` step, right after the first pass and resumes with `--from <step>` / `-From <step>`.
 
 [Runbook §3](./aws-deployment-and-teardown.md#3-clean-end-to-end-bootstrap-from-zero-to-working-system), Steps 1–8, with these Sprint 5 values. The runbook passes the cluster identifier with `--parameter-overrides`; keep it that way and do **not** write the new identifier into `samconfig-*.toml` (no AWS identifiers in Git).
 

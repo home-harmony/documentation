@@ -1,6 +1,6 @@
 # Live Smoke Tests — FamilyLedger on AWS
 
-Run these after a [first deployment](./aws-deployment-and-teardown.md#3-clean-end-to-end-bootstrap-from-zero-to-working-system), after an [upgrade](./aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-23-environment-to-sprint-4), or any time you want to prove a live `dev` environment works end to end. They need the session variables from the main runbook (`ENV`, `REGION`, `ACCOUNT_ID`, `USER_POOL_ID`, `CLIENT_ID`, `API_URL`, `CLOUDFRONT_URL`) — [Step 7](./aws-deployment-and-teardown.md#step-7-synchronize-all-3-stack-outputs-to-backendenvenv--smoke-check) shows how to load them. Every section has **PowerShell 7+** and **Bash / Zsh** versions (Bash needs `curl` and `jq`).
+Run these after a [first deployment](./aws-deployment-and-teardown.md#3-clean-end-to-end-bootstrap-from-zero-to-working-system), after an [upgrade](./aws-deployment-and-teardown.md#44-upgrading-an-existing-sprint-23-environment-to-sprint-4), or any time you want to prove a live `dev` environment works end to end. They need the session variables from the main runbook (`ENV`, `REGION`, `ACCOUNT_ID`, `USER_POOL_ID`, `CLIENT_ID`, `API_URL`, `CLOUDFRONT_URL`) — [Step 7](./aws-deployment-and-teardown.md#step-7-synchronize-all-3-stack-outputs-to-backendenvenv--smoke-check) shows how to load them, or load them all at once with `source documentation/deployment/scripts/bash/env.sh` (PowerShell: `. documentation/deployment/scripts/powershell/env.ps1`, see [`scripts/`](./scripts/README.md)). Every section has **PowerShell 7+** and **Bash / Zsh** versions (Bash needs `curl` and `jq`).
 
 > [!IMPORTANT]
 > **Send the Cognito `IdToken`, not the `AccessToken`.** `FamilyLedgerApi` validates `aud = CognitoWebAppClientId`, which Cognito puts only in the ID token (with `email_verified = true`). An access token fails at API Gateway with `401 Unauthorized`.
@@ -113,6 +113,8 @@ rm -f "$SAVED_FILE" "$ADMIN_FILE"
 When finished, delete the test users (`aws cognito-idp admin-delete-user --user-pool-id <pool> --username <user> --region <region>`).
 
 ### Verify the client after the revert
+
+Scripted: `documentation/deployment/scripts/bash/cognito-client.sh verify` (or `repair`, or `delete-test-users`); PowerShell: `cognito-client.ps1` with the same actions. See [`scripts/`](./scripts/README.md). The commands below do the same by hand.
 
 The client must match the `FamilyLedgerWebAppClient` resource in `backend/infrastructure/sam/template.yaml`: `ExplicitAuthFlows` = `ALLOW_USER_SRP_AUTH`, `ALLOW_REFRESH_TOKEN_AUTH` (no `ALLOW_ADMIN_USER_PASSWORD_AUTH`); `SupportedIdentityProviders` includes `COGNITO` (plus the Google provider when it is configured); `PreventUserExistenceErrors` = `ENABLED`; `EnableTokenRevocation` = `true`; the callback and logout URLs you deployed `core` with.
 

@@ -281,7 +281,10 @@ When pulling changes onto a workstation or CI runner that has **Docker**, **AWS 
 
 ## 3. Clean End-to-End Bootstrap (From Zero to Working System)
 
-Execute Steps 1–8 in order when provisioning a brand-new AWS environment (`dev`, `staging`, or `prod`). Commands use PowerShell variables so any environment stays self-contained:
+Execute Steps 1–8 in order when provisioning a brand-new AWS environment (`dev`, `staging`, or `prod`). Commands use PowerShell variables so any environment stays self-contained.
+
+> [!TIP]
+> [`scripts/`](./scripts/README.md) has Steps 1–8 as one script, `deploy.sh` (Bash) / `deploy.ps1` (PowerShell). It checks each step's expected result and can resume at any step. The steps below stay the reference.
 
 ```powershell
 # Run from the root of your local clone of the backend/ repository
@@ -865,6 +868,8 @@ Whenever Angular SPA code in `frontend-web/` changes without requiring Cognito o
 2. Run `pnpm lint && pnpm test && pnpm build`.
 3. Sync `dist/family-ledger-web/browser` (2-step cache headers) to `s3://familyledger-spa-$ENV-$ACCOUNT_ID`, run `aws cloudfront create-invalidation --distribution-id $DIST_ID --paths "/*"`, and `git checkout -- src/environments/environment.prod.ts`.
 
+Scripted: [`scripts/`](./scripts/README.md) `deploy-spa.sh` / `deploy-spa.ps1` does 1–3. It takes the SPA's callback URLs from the `core` stack, so sign-in matches Cognito, and it restores `environment.prod.ts` even when the build fails.
+
 ### 4.2 Applying New Schema Migrations
 
 Because `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES TO familyledger_app;` is configured during bootstrap, newly created `public` tables automatically grant access to runtime services:
@@ -1179,7 +1184,7 @@ The fetcher always fetches *today*; a manual run cannot fill a past day. Redrivi
 
 ## 5. Complete Teardown (Zero Leftover Resources / `$0.00` Guarantee)
 
-Execute deletion strictly in **reverse DAG order** (`services` $\rightarrow$ `data` $\rightarrow$ `core` $\rightarrow$ `Aurora DSQL`).
+Execute deletion strictly in **reverse DAG order** (`services` $\rightarrow$ `data` $\rightarrow$ `core` $\rightarrow$ `Aurora DSQL`). For `dev`, [`scripts/`](./scripts/README.md) `teardown.sh` / `teardown.ps1` runs §5.1–§5.3 and §5.5 in this order. It also deletes the environment's Lambda log groups, and it asks you to type the account id first (`--yes` / `-Yes` skips that).
 
 > [!WARNING]
 > **Two AWS Safeguards Block Deletion Until Cleared**:
