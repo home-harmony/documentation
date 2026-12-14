@@ -1,57 +1,62 @@
 # MVP Business Plan — FamilyLedger
 
-## 1. Problem Statement
+*Last updated 2026-12-14. Delivery status per feature is in [`sprint-roadmap.md`](./sprint-roadmap.md).*
+
+## 1. Problem statement
 Modern families face compound financial challenges:
-- **Fragmented Liabilities**: Multiple active loans, mortgages, and credit cards with differing interest rates, due dates, and hidden borrowing costs.
-- **Multi-Currency Complexity**: Household income, savings, and expenses frequently span multiple currencies (e.g. local currency salaries in MDL, savings in EUR, and online spending in USD) with bank exchange spreads that cause balances to drift.
-- **Lack of Unified Household Visibility**: Fragmented tracking across physical cards, cash envelopes, bank accounts, and multi-family obligations (e.g. supporting elderly parents).
-- **Inaccurate Surplus Calculation**: Families struggle to calculate their true disposable surplus because fixed recurring obligations (utilities, rent, subscriptions) and mandatory loan-bound insurance (PMI, homeowners, comprehensive auto) are rarely factored into automated debt payoff algorithms.
-- **Result**: Chronic financial stress, missed debt optimization opportunities, and inability to plan future savings goals.
+- **Fragmented liabilities**: several loans, mortgages and credit cards with different interest rates, due dates and hidden borrowing costs.
+- **Multi-currency complexity**: income, savings and expenses often span currencies (for example a salary in MDL, savings in EUR, online spending in USD), and bank exchange spreads make balances drift.
+- **No unified household view**: tracking is split across cards, cash, bank accounts and obligations to other households (for example supporting elderly parents).
+- **Wrong surplus figures**: families struggle to work out their true disposable surplus, because fixed recurring obligations (utilities, rent, subscriptions) and mandatory loan-bound insurance (PMI, homeowners, comprehensive auto) are rarely part of debt payoff planning.
+- **Result**: chronic financial stress, missed chances to pay debt faster, and no basis for planning savings goals.
 
 ---
 
-## 2. Solution Overview
+## 2. Solution overview
 **FamilyLedger** is a private, family-shared financial hub that:
-1. **Tracks Multi-Currency Finances**: Records all income, expenses, and dual-amount cross-currency transfers across payment accounts (cards, cash, bank accounts), converting to a unified family home currency using daily official central bank rates (National Bank of Moldova - BNM / European Central Bank - ECB).
-2. **Maintains Account Balance History**: Tracks closing balances via monthly snapshots, allowing families to see monthly balance trends over time.
-3. **Manages Multi-Family Workspaces**: Allows users to participate in and switch between multiple family ledgers (e.g. personal household and elderly parents' finances) with role-based and granular permission controls.
-4. **Calculates True Disposable Surplus**: Incorporates unlinked recurring obligations and mandatory loan-bound insurance premiums into a composite debt service cost formula to determine exact monthly surplus.
-5. **Optimizes Debt Repayment**: Maintains an active loan registry (supporting system standard kinds, custom family loan types, and linked revolving credit cards) and generates automated Avalanche and Snowball payoff plans.
-6. **Enforces Household Budget Governance**: Implements a monthly budget lifecycle where the Family Owner reviews, adjusts, and approves draft budgets before limits are locked.
-7. **Projects Savings Timelines**: Tracks savings contributions against long-term family goals.
+1. **Tracks multi-currency finances**: records income, expenses and cross-currency transfers (both amounts) across payment accounts (cards, cash, bank accounts), and converts to the family's home currency with daily official rates (National Bank of Moldova - BNM / European Central Bank - ECB).
+2. **Keeps an honest ledger**: transactions are never edited in place; corrections are amendments or reversals, and rows created by loan payments, bill payments or goal contributions can only be corrected at their source.
+3. **Keeps account balance history**: monthly closing-balance snapshots show balance trends over time.
+4. **Supports several family workspaces**: one user can belong to several families (for example their own household and their parents'), with fixed roles and Owner-granted permissions for guests.
+5. **Calculates the True Disposable Surplus**: the month's expected income minus unlinked recurring obligations, discretionary budget limits and every loan's debt service cost (minimum payment plus linked insurance).
+6. **Optimises debt repayment**: a loan registry (standard and custom loan kinds, credit cards linked to their card account) with Avalanche and Snowball payoff plans that use the surplus as the default extra payment.
+7. **Enforces household budget governance**: each month's budget starts as a draft that the Family Owner reviews, adjusts and approves before the limits are locked.
+8. **Projects savings timelines**: tracks contributions to family goals and shows whether each goal is on track for its target date.
 
 ---
 
-## 3. Target Audience
-Households of 2–10 members (adults, children, extended family, caretakers) sharing household finances, holding $\ge 2$ active loans/credit lines, operating multi-currency accounts, and managing multiple payment instruments.
+## 3. Target audience
+Households of 2–10 members (adults, children, extended family, caretakers) that share finances, hold $\ge 2$ active loans or credit lines, use accounts in more than one currency, and manage several payment instruments.
 
 ---
 
-## 4. MVP Feature Priority Matrix
+## 4. MVP feature priority matrix
 
-| Feature Area | Description | Priority |
+| Feature area | Description | Priority | Delivery |
+| :--- | :--- | :--- | :--- |
+| **Family workspace & multi-tenant auth** | Multi-family membership, `X-Family-Id` header, roles `Owner`, `Member`, `Child`, `Guest`, and Owner-assigned `GuestPermission` flags for extended family and caretakers (ADR-0011). | **P0** | ✅ Sprint 2 |
+| **Payment accounts & snapshots** | Credit cards, debit cards, cash and bank accounts per member (`payment_accounts`); monthly closing-balance snapshots for balance history (ADR-0006). | **P0** | ✅ Sprint 3 |
+| **Ledger core & immutability** | Immutable double-entry transactions (`Income`, `Expense`, `Transfer`, `CashWithdrawal`, `LoanPayment`, `Reversal`), two-amount cross-currency transfers, amendments via `POST /transactions/{id}/amend` (ADR-0012, ADR-0015). Rows created from other contexts are corrected only at their source. | **P0** | ✅ Sprint 3 (source protection Sprint 6) |
+| **Debt planner & optimiser** | Loan registry with system and custom loan kinds (ADR-0007), `LoanPayment` with its split invariant (ADR-0008), event-driven ledger rows and reversal (ADR-0009), credit-card loans derived from the linked card's balance (ADR-0014), Avalanche/Snowball plans, stored plans with staleness, chart, cross-currency payments. | **P0** | ✅ Sprints 4–5 |
+| **Recurring payments & loan insurance** | Registry of bills and subscriptions with schedules; paying one writes a ledger expense; loan-bound insurance linked by `linked_loan_id` feeds the loan's debt service cost (ADR-0010). | **P0** | 🔄 Sprint 6 |
+| **Currency & exchange rates** | Pluggable `ExchangeRateProvider` fetching daily official rates from BNM / ECB Frankfurter; conversion to the family's home currency (ADR-0015, ADR-0016). | **P1** | ✅ Sprint 5 |
+| **Monthly budget & governance** | Monthly budget lifecycle: draft created by the Owner (automatically on the 1st of the month from Sprint 7), committed envelopes seeded from recurring payments and loan minimums, Owner review and approval before limits lock; spending tracked in the home currency (ADR-0013). | **P1** | 🔄 Sprint 6 (scheduler Sprint 7) |
+| **True Disposable Surplus** | Computed from the current month's budget and the debt service costs; the planner's default extra payment. | **P1** | 🔄 Sprint 6 |
+| **Future planning & goals** | Savings goals with optional target dates, contributions (a ledger transfer when money moves between accounts), on-track / behind pace; children can contribute from their own accounts. | **P1** | 🔄 Sprint 6 backend; UI Sprint 6 or 7 |
+| **Analytics** | Surplus over a trailing average of real income, balance history views, category spending reports in the home currency. | **P2** | ⏳ After MVP (needs income classification) |
+| **Notifications & reminders** | Bill reminders, budget threshold alerts (> 80 %), loan payoff celebrations, linked-insurance review on payoff (in-app prompt from Sprint 6). | **P2** | ⏳ Sprint 7 |
+
+---
+
+## 5. Cost projections (family scale)
+
+| AWS service | Cost model | Estimated monthly cost |
 | :--- | :--- | :--- |
-| **Family Workspace & Multi-Tenant Auth** | Multi-family support, `X-Family-Id` context header, role-based access (`Owner`, `Member`, `Child`, `Other`), and customizable `Permission` flags for extended family/caretakers (ADR-0011). | **P0** |
-| **Payment Instrument Registry & Snapshots** | Credit cards, debit cards, cash envelopes, bank accounts per member (`payment_accounts`); monthly closing balance snapshots for balance trend history (ADR-0006). | **P0** |
-| **Ledger Core & Immutability** | Immutable double-entry transactions (`Income`, `Expense`, `Transfer`, `CashWithdrawal`, `LoanPayment`, `Reversal`), dual-amount cross-currency transfers, and accounting amendments via `POST /transactions/{id}/amend` (ADR-0012, ADR-0015). | **P0** |
-| **Recurring Payments & Loan Insurance** | Registry of fixed bills & subscriptions, automated committed obligation calculation, and loan-bound insurance tracking linked via `linked_loan_id` (ADR-0010). | **P0** |
-| **Debt Planner & Optimizer** | Loan registry with extensible system/custom loan kinds (ADR-0007), child entity `LoanPayment` with split invariants (ADR-0008), event-driven ledgerization (ADR-0009), credit card balance event sync (ADR-0014), and automated Avalanche/Snowball plan calculator. | **P0** |
-| **Monthly Budget & Governance** | Monthly budget lifecycle: 1st-of-month auto-seeded `Draft` budget, Owner review and adjustment, and formal Owner approval before locking envelope limits (ADR-0013). | **P1** |
-| **Currency & Exchange Rates** | Pluggable `ExchangeRateProvider` trait fetching daily official rates from BNM (Moldova) / ECB Frankfurter; automatic conversion to family home display currency (ADR-0015, ADR-0016). | **P1** |
-| **Future Planning & Goals** | Goal-based savings timelines, contribution recording via `GoalContribution` child entities, and on-track progress projections. | **P1** |
-| **Analytics & Surplus Calculation** | Trailing-month True Disposable Surplus calculation, balance history, and category spending analytics in home display currency. | **P1** |
-| **Notifications & Reminders** | Bill payment reminders, budget threshold alerts (>80%), loan payoff celebrations, and loan insurance policy cancellation reminders. | **P2** |
-
----
-
-## 5. Cost Projections (Family Scale)
-
-| AWS Service | Cost Model | Estimated Monthly Cost |
-| :--- | :--- | :--- |
-| **Amazon Aurora DSQL** | Scales to zero; 100k DPUs + 1GB free tier | **$0.00** |
-| **AWS Lambda** | First 1M requests free (microservices, exchange rate fetcher, migration runner) | **$0.00** |
+| **Amazon Aurora DSQL** | Scales to zero; 100k DPUs + 1 GB free tier | **$0.00** |
+| **AWS Lambda** | First 1M requests free (seven service Lambdas after Sprint 6, plus event consumers, exchange-rate fetcher, snapshot worker, migration runner) | **$0.00** |
+| **Amazon SQS** | First 1M requests free (ledger, snapshot and consumer queues with DLQs) | **$0.00** |
 | **API Gateway** | First 1M HTTP API requests free | **$0.00** |
 | **AWS Cognito** | First 50k MAU free | **$0.00** |
-| **CloudFront + S3** | Static web hosting & CDN data transfer | ~\$0.50 |
-| **EventBridge & Scheduler** | Direct domain events bus (Kinesis disabled for \$0 idle cost), month-start budget draft, month-end balance snapshot, and daily rate fetch | ~\$0.10 |
-| **Total Estimated Footprint** | Zero idle compute / Serverless architecture | **~\$0.60 / month** |
+| **CloudFront + S3** | Static web hosting and CDN transfer | ~\$0.50 |
+| **EventBridge & Scheduler** | Domain event bus (no Kinesis, \$0 idle), daily rate fetch, nightly and month-end snapshot schedules, month-start budget draft (Sprint 7) | ~\$0.10 |
+| **Total estimated footprint** | No idle compute; fully serverless | **~\$0.60 / month** |
