@@ -237,7 +237,7 @@ Every new screen or dialog gets an interactive mock first (as M1–M7 in Sprint 
 | 2 | Confirm the `fx/mod.rs` line-coverage threshold (≥ 95 % proposed) after measuring it | runbook B.3, checklist §3 | ✅ ≥ 95 % confirmed; measured 99.25 % |
 | 3 | Run the release runbook (workstation, AWS) | runbook A–E | ✅ A–D and E API passed 2026-12-12; browser checks 4–9 move to the redeploy from `main` (§12 checklist) |
 | 4 | Scheduler role of `familyledger-exchange-rate-fetch-dev`: does it have `sqs:SendMessage` on the fetch DLQ? If not, a Sprint 6 fix (explicit scheduler role in `services-template.yaml`) | runbook D.8 | ✅ Yes (SAM generates it); no fix needed |
-| 5 | `LD-31` wording: the approved spec said the reversal "copies" the source amount; the code mirrors it like every `Reversal`, and the B4 change adjusted the sentence. Confirm the wording | `backend/specs/domain/ledger-immutability.md` (`LD-31`, revision note 2026-12-11) | ⏳ Open — carried to Sprint 6 Phase 0 if not confirmed at the merge |
+| 5 | `LD-31` wording: the approved spec said the reversal "copies" the source amount; the code mirrors it like every `Reversal`, and the B4 change adjusted the sentence. Confirm the wording | `backend/specs/domain/ledger-immutability.md` (`LD-31`, revision note 2026-12-11) | ✅ Confirmed by the human 2026-12-14 (Sprint 6 Phase 0) |
 | 6 | Record results in §10 (B0–B5 → ✅), attach the coverage report, open the three PRs `feature/sprint-5` → `main` | runbook F | ✅ §10 updated; coverage in B5 row and the backend PR |
 
 **Carried to Sprint 6** (besides §9):
