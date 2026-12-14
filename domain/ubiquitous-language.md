@@ -28,6 +28,9 @@ This document defines the official domain vocabulary, business rules, and calcul
 | **CrossCurrencyTransfer** | Ledger Core | A `Transfer` or `CashWithdrawal` where source account currency differs from destination account currency, recording both the deducted source `PositiveMoney` and received destination `PositiveMoney` along with the implied conversion rate. |
 | **FXSpread** | Ledger Core | The implicit cost of a `CrossCurrencyTransfer`, computed as source amount converted to home currency minus destination amount converted to home currency. |
 | **Committed Obligation** | Recurring Payments | A non-negotiable regular payment (utility bill, rent, subscription, insurance) occurring on a schedule. |
+| **RecurringPaymentRecord** | Recurring Payments | *(Sprint 6 B1.)* One actual payment of a `RecurringPayment`: any positive `actual_amount` in the item currency, a `paid_date` between the item's creation date and tomorrow (UTC), and the item's account and category. Recording advances the item's `next_due_date` by one period from the stored date; only the latest non-reversed record can be reversed, which restores the due date. Ledgerized asynchronously as an `expense` row, "pending ledger" until then (`RC-22..RC-34`). |
+| **MonthlyShare** | Recurring Payments | *(Sprint 6 B1.)* What one recurring payment costs per month: `amount` (monthly), `amount / 3` (quarterly), `amount / 12` (annual), `0` (irregular), rounded half-even to 2 places per item (§2.3, `RC-09`). Shown as `monthly_share` on every item. |
+| **SourcedTransaction** | Ledger Core | *(Sprint 6 B1.)* A ledger row written from another context's record — a `RecurringPaymentRecord` or a `GoalContribution` — and marked with that `source`. It cannot be amended or deleted on `/transactions` (`CANNOT_MUTATE_SOURCED_TRANSACTION`); it changes only through its source's reverse, which writes a plain `Reversal` row (`LD-48..LD-50`). |
 | **LoanBoundInsurance** | Recurring Payments | A `RecurringPayment` of kind `insurance` with a `linked_loan_id` set. Represents mandatory insurance costs tied to a specific loan (e.g., PMI or homeowner's insurance). |
 | **Discretionary Spending** | Budget & Limits | Flexible living expenses (groceries, dining, entertainment) bounded by monthly category envelope limits. |
 | **BudgetDraft** | Budget & Limits | A `MonthlyBudget` in `Draft` status, auto-created on the 1st of each month. The Owner reviews and adjusts envelope limits before approving. |
@@ -73,11 +76,14 @@ True Disposable Surplus =
 
 $$\text{DebtServiceCost}(\text{loan}) = \text{loan.monthly\_payment} + \sum_{\text{linked}} \text{RecurringPayment.amount}$$
 
-### 2.3 Recurring Payment Proration Formula
-To calculate `MonthlyCommittedAmount`, non-monthly recurring payments are prorated:
+### 2.3 Recurring Payment Proration Formula (`MonthlyShare`)
+To calculate `MonthlyCommittedAmount`, each recurring payment contributes its **monthly share** (`RC-09`):
 - **Monthly**: $\text{Amount}$
 - **Quarterly**: $\frac{\text{Amount}}{3}$
 - **Annual**: $\frac{\text{Amount}}{12}$
+- **Irregular**: $0$ (no schedule, nothing committed per month)
+
+Each share is rounded half-even to 2 decimal places **per item**, in the item's currency, before any sum (ADR-0005); e.g. annual `0.30 EUR` → `0.02 EUR`.
 
 ### 2.4 Loan Payoff & Payment Rollover
 Each simulated month, interest is `round_half_even(balance × rate / 12, 2)`, every active loan gets its minimum (capped at `balance + interest`), and the `SnowflakePool` goes to the target loan. `Paused` loans are excluded; the horizon is capped at 600 months.

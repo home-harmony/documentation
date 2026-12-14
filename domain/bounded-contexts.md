@@ -148,6 +148,8 @@ Double-entry compatible financial movement recording and category management. Ma
   - `amendment_of_id: Option<TransactionId>` -- points to the superseded original transaction
   - `idempotency_key: Uuid` (`UNIQUE (family_id, idempotency_key)`)
   - `deleted_at: Option<DateTime<Utc>>` -- set only by `DELETE /transactions/{id}` (never set on amended originals)
+  - `source: Option<TransactionSource>` *(Sprint 6, `LD-48`)* -- `RecurringRecord(record_id)` or `GoalContribution(contribution_id)` for rows written from another context's record; stored as `source_type` + `source_id` (both NULL or both set). The transactions API never sets it. A row with a source is a **`SourcedTransaction`**: `amend` and `DELETE` refuse it with `CannotMutateSourcedTransaction` (`422 CANNOT_MUTATE_SOURCED_TRANSACTION`, `LD-49`) and its capability flags are `false` (`LD-50`); it changes only through its source's reverse.
+  - *Recurring rows (Sprint 6 B1, `LD-34`..`LD-39`): `Transaction::record_recurring_expense_at` builds an `Expense` row from `RecurringPaymentRecorded` (description = item name at record time, dated `paid_date` 12:00 UTC, key `derive_recurring_record_idempotency_key(family_id, record_id)`), emitting `TransactionRecorded` + `RecurringPaymentLedgerized`. `Transaction::reverse_recurring_expense_at` writes a standalone `Reversal` (key `derive_recurring_record_reversal_idempotency_key`, no source, no corrected row) and emits only `RecurringPaymentReversalLedgerized`.*
 - **`Category` (Aggregate Root)**:
   - `id: CategoryId` (UUID v4), `family_id: Option<FamilyId>` (`None` = read-only global system category), `name: CategoryName` (`1..=100` chars), `kind: CategoryKind` (`Income`, `Expense`, `Transfer`), `icon: Option<CategoryIcon>` (`1..=50` chars), `color: Option<HexColor>`, `deleted_at: Option<DateTime<Utc>>`
 
@@ -222,21 +224,28 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
 ### Responsibility
 Registry of all committed obligations (utilities, subscriptions, insurance, rent) that recur on a fixed or predictable schedule.
 
-### Aggregates
+### Aggregates *(Sprint 6 B1, implemented; spec `backend/specs/domain/recurring-payments.md`)*
 - **`RecurringPayment` (Aggregate Root)**:
-  - `id: RecurringPaymentId`
+  - `id: RecurringPaymentId` (UUID v4)
   - `family_id: FamilyId`
-  - `name: String`, `kind: RecurringKind`
-  - `amount: Money`, `is_variable_amount: bool`
-  - `frequency: PaymentFrequency` (`Monthly`, `Quarterly`, `Annual`, `Irregular`)
-  - `frequency_config: FrequencyConfig`
-  - `payment_account_id: Option<AccountId>`
-  - `next_due_date: Option<NaiveDate>`
-  - `linked_loan_id: Option<LoanId>`
-  - `is_active: bool`
+  - `name: RecurringName` (trimmed, `1..=200` chars), `kind: RecurringKind` (`Utility`, `Subscription`, `Insurance`, `Rent`, `Other`)
+  - `amount: PositiveMoney` (the planned amount; its currency is fixed at creation), `is_variable_amount: bool` (informational)
+  - `schedule: Schedule` = `frequency: PaymentFrequency` (`Monthly`, `Quarterly`, `Annual`, `Irregular`) + `frequency_config: Option<FrequencyConfig>` — `{ due_day: 1..=28 | "last", anchor_month: 1..=12 }`, anchor only for `Quarterly` / `Annual`; `Irregular` has no config (`RC-06`)
+  - `payment_account_id: AccountId` (required; an active account of the family in the item currency, `RC-04`)
+  - `category_id: CategoryId` (required; a visible, active `Expense` category, `RC-05`)
+  - `next_due_date: Option<NaiveDate>` — the earliest due date from today on create, on a schedule change and on reactivation (`RC-07`, `RC-11`); each record advances it one period from the stored date (`RC-08`, `RC-22`); `None` for `Irregular`
+  - `linked_loan_id: Option<LoanId>` (insurance only, slice B2)
+  - `notes: Option<RecurringNotes>` (`1..=1000` chars; blank = none)
+  - `is_active: bool`, `created_at`, `deleted_at: Option<DateTime<Utc>>` (soft delete; a deleted item is "not found" everywhere)
+- **`RecurringPaymentRecord`** (child entity, UUID v7): one actual payment — `actual_amount: PositiveMoney` (free, in the item currency), `paid_date` (from the item's creation date to tomorrow UTC, `RC-24`), `payment_account_id`, `category_id`, `recorded_by`, `prev_next_due_date` (restored on reversal), `idempotency_key` (in the request body, ADR-0025), `linked_transaction_id`, `reversed_at` / `reversed_by` / `reversal_transaction_id`, and the ledger bookkeeping `ledger_attempts`, `last_republished_at`, `ledger_failed_at` → `ledger_status` (`pending` / `ledgerized` / `failed`). Only the latest non-reversed record can be reversed (`RC-29`).
+- **`MonthlyShare`** (read value): `amount` for `Monthly`, `/3` for `Quarterly`, `/12` for `Annual`, `0` for `Irregular`, rounded half-even to 2 places per item (`RC-09`).
+
+*Record choreography (as loan payments, ADR-0009):* `POST /recurring/{id}/records` commits the record and emits `RecurringPaymentRecorded` → `ledger_events` writes the `expense` row (`LD-34`) and emits `RecurringPaymentLedgerized` → the `recurring_events` consumer stores `linked_transaction_id` (`RC-33`). A reverse emits `RecurringPaymentRecordReversed` → `ledger_events` writes the `Reversal` → `RecurringPaymentReversalLedgerized` → `recurring_events` stores `reversal_transaction_id`. A 15-minute sweep in `recurring_events` republishes pending events and marks a record `failed` after `MAX_LEDGER_ATTEMPTS = 8` (`RC-34`).
+
+*Authorization:* read needs `ViewRecurring`; register / update / delete need `ManageRecurring`; record and reverse need `ManageRecurring` **and** the ledger right to record on the item's account (`RC-32`).
 
 *Notes:*
-- *A `RecurringPayment(insurance)` with `linked_loan_id` set is called a `LoanBoundInsurance`. The `DebtServiceCost` for a loan = `monthly_payment + SUM(linked RecurringPayments)`.*
+- *A `RecurringPayment(insurance)` with `linked_loan_id` set is called a `LoanBoundInsurance`. The `DebtServiceCost` for a loan = `monthly_payment + SUM(linked RecurringPayments)` (slice B2 refines this with monthly shares).*
 - *When `LoanPaidOff` event fires, `notification_service` sends Owner a reminder to review linked insurance payments.*
 
 ---

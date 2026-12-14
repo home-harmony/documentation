@@ -341,7 +341,7 @@ CREATE TABLE recurring_payment_records (
 );
 ```
 
-*Sprint 6 (`B0`, 2026-12-14, `IMP-0`)*: the marked columns and FKs of both tables were added **in place** to `20260616000012`–`20260616000013` (the dev schema must be re-created; still **46** migrations / **28** async indexes). The record's sweep columns mirror `debt_loan_payments` (`LN-51`). The tables have no repository yet (B1).
+*Sprint 6 (`B0`, 2026-12-14, `IMP-0`)*: the marked columns and FKs of both tables were added **in place** to `20260616000012`–`20260616000013` (the dev schema must be re-created; still **46** migrations / **28** async indexes). The record's sweep columns mirror `debt_loan_payments` (`LN-51`). *Sprint 6 B1 (2026-12-14)*: the tables are served by `DsqlRecurringPaymentRepository`; the sweep's async index `idx_recurring_records_pending_ledger` (`20261214000001`, like `idx_loan_payments_pending_ledger`) makes the total **47** migrations / **29** async indexes.
 
 ---
 

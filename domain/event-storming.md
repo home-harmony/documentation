@@ -40,9 +40,12 @@ sequenceDiagram
 | `TransactionRecorded` | Ledger Core | `Income`/`Expense`/`Transfer`/`CashWithdrawal` recorded or amended (`Corrected` entry); `loan_payment` row written by `ledger_events` *(Sprint 4, implemented)* | Carries `{ family_id, transaction_id, recorded_by, kind, amount, destination_amount, source_account_id, destination_account_id, category_id, amendment_of_id, occurred_at }`; triggers budget threshold checks and a `SnapshotRebuild` from `year_month(occurred_at)` when that month is already snapshotted (`0` events on idempotent replay) |
 | `TransactionReversed` | Ledger Core | `POST /transactions/{id}/amend` | Carries `{ family_id, reversal_transaction_id, corrected_transaction_id, amendment_of_id, original_kind, category_id, source_account_id, destination_account_id, amount, destination_amount, original_occurred_at, corrected_occurred_at, reversed_by, occurred_at }` (`occurred_at` = Reversal business date = `original_occurred_at`) alongside `TransactionRecorded` for the corrected entry; `snapshot_worker` rebuilds touched accounts from `min(year_month(original_occurred_at), year_month(corrected_occurred_at))` |
 | `TransactionDeleted` | Ledger Core | `DELETE /transactions/{id}` soft-delete (first time only) | Carries `{ family_id, transaction_id, kind, amount, destination_amount, category_id, source_account_id, destination_account_id, original_occurred_at, deleted_by, occurred_at }` (`occurred_at` = deletion time); reverses downstream budget projections in month `original_occurred_at`; `snapshot_worker` rebuilds from that month |
-| `RecurringPaymentRegistered` | Recurring Payments | New bill/subscription added | Recalculates total committed obligations; pre-seeds draft budget envelopes |
-| `RecurringPaymentRecorded` | Recurring Payments | Bill paid | Advances `next_due_date` by frequency; links to ledger transaction |
-| `RecurringPaymentMissed` | Recurring Payments | Due date passed +1 day | Triggers push notification reminder |
+| ~~`RecurringPaymentRegistered`~~ | Recurring Payments | *Not built.* Sprint 6 has no create / update / delete events for recurring payments (spec Q11) | Committed obligations are read on demand (`monthly_share`) |
+| `RecurringPaymentRecorded` | Recurring Payments | `POST /recurring/{id}/records` committed (`next_due_date` advanced one period) *(Sprint 6 B1, implemented)* | Carries `{ family_id, recurring_payment_id, recurring_payment_name, record_id, payment_account_id, category_id, actual_amount, paid_date, recorded_by, occurred_at }` (`recurring_payment_name` = the item name at record time, the ledger row's description). `ledger_events` writes the `expense` row (`LD-34`); republished by the `recurring_events` sweep while pending |
+| `RecurringPaymentLedgerized` | Ledger Core | `ledger_events` wrote the `expense` row of a record *(Sprint 6 B1, implemented)* | Carries `{ family_id, recurring_payment_id, record_id, transaction_id, occurred_at }`; same `transaction_id` on every replay (`LD-36`). `recurring_events` stores `linked_transaction_id` (`RC-33`) |
+| `RecurringPaymentRecordReversed` | Recurring Payments | `POST /recurring/{id}/records/{record_id}/reverse` on the latest non-reversed record (`next_due_date` restored) *(Sprint 6 B1, implemented)* | Carries `{ family_id, recurring_payment_id, record_id, reversed_by, occurred_at }`. `ledger_events` writes the standalone `Reversal` (`LD-37`); not acknowledged while the original row is missing (`LD-39`) |
+| `RecurringPaymentReversalLedgerized` | Ledger Core | `ledger_events` wrote the `Reversal` of a record's row *(Sprint 6 B1, implemented)* | Carries `{ family_id, recurring_payment_id, record_id, reversal_transaction_id, amendment_of_id, source_account_id, destination_account_id, amount, original_occurred_at, reversed_by, occurred_at }` (the `LoanPaymentReversalLedgerized` field set; no `TransactionReversed`). `recurring_events` stores `reversal_transaction_id` |
+| ~~`RecurringPaymentMissed`~~ | Recurring Payments | *Not built (Sprint 7).* Due date passed +1 day | Push notification reminder |
 | `LoanRegistered` | Debt Planner | New loan added (`POST /loans`) *(Sprint 4, implemented)* | No consumer in Sprint 4 (plans are computed on demand). Loan `PUT`/`DELETE` emit 0 events |
 | `LoanKindCreated` | Debt Planner | Family creates custom kind *(Sprint 4, implemented)* | No consumer in Sprint 4. Kind rename/delete emit 0 events |
 | `LoanPaymentRecorded` | Debt Planner | `POST /loans/{id}/payments` committed (balance reduced, payoff checked) *(Sprint 4, implemented)* | Carries `{ family_id, loan_id, loan_name, payment_id, source_account_id, destination_account_id, amount, principal_portion, interest_portion, remaining_balance, paid_date, recorded_by, occurred_at }` (`destination_account_id` always `None` until Sprint 5; the payment's `purpose` is not in the event). `ledger_events` inserts the `loan_payment` ledger row (`idempotency_key = derive_loan_payment_idempotency_key(family_id, payment_id)`, `description` = `loan_name`); republished by the reconciliation sweep while the payment is not ledgerized. On a duplicate delivery no second row is written, but `TransactionRecorded` and `LoanPaymentLedgerized` are re-sent, rebuilt from the stored row, so a lost first publish is repaired (`LD-29`, `Approved`; ADR-0009 amendment 2026-12-09) |
@@ -80,6 +83,18 @@ sequenceDiagram
 | `LoanPaymentReversalLedgerized` | `snapshot-events` + DLQ (Sprint 3) | `snapshot_worker` | Rebuild the payer account's snapshots |
 | EventBridge Scheduler, every 15 min | — | `debt_planner_service` bin `debt_events` (sweep handler) | Republish `LoanPaymentRecorded` for payments with `linked_transaction_id IS NULL` older than 10 min, and `LoanPaymentReversed` for payments with `reversed_at IS NOT NULL AND reversal_transaction_id IS NULL AND linked_transaction_id IS NOT NULL` older than 10 min. Candidates are taken `last_republished_at ASC NULLS FIRST`; each republish increments `ledger_attempts`, and after 8 attempts the payment gets `ledger_failed_at` (`ledger_status: "failed"`, `FailedLoanPaymentLedgerizations` metric) and is no longer republished (`IMP-12`, `LN-51`). Metric + alarm when anything is pending for more than 1 h |
 
+### 3.2 Recurring Consumers & Reconciliation Sweep *(Sprint 6 B1, implemented)*
+
+The loan-payment pattern of §3.1, generalised to recurring payment records (ledger rows carry `source = recurring_record`, `LD-48`):
+
+| Rule (detail-type) | Queue | Consumer | Action |
+| :--- | :--- | :--- | :--- |
+| `RecurringPaymentRecorded` | `ledger-events` + DLQ | `ledger_service` bin `ledger_events` | `Transaction::record_recurring_expense_at` → insert `expense` row (key `derive_recurring_record_idempotency_key(family_id, record_id)`, `description` = `recurring_payment_name`, `occurred_at = paid_date 12:00:00Z`) → publish `TransactionRecorded` + `RecurringPaymentLedgerized`. A deleted account or category, or a currency mismatch, is not acknowledged (DLQ; the record ends `failed`) |
+| `RecurringPaymentRecordReversed` | `ledger-events` + DLQ | `ledger_service` bin `ledger_events` | `Transaction::reverse_recurring_expense_at` → insert standalone `Reversal` (key `derive_recurring_record_reversal_idempotency_key`) → publish `RecurringPaymentReversalLedgerized`. **Not acknowledged** while the original row is missing (retried; the sweep republishes `RecurringPaymentRecorded` first) |
+| `RecurringPaymentLedgerized` | `recurring-events` + DLQ | `recurring_service` bin `recurring_events` | `SET linked_transaction_id` on the record where it is still NULL |
+| `RecurringPaymentReversalLedgerized` | `recurring-events` + DLQ | `recurring_service` bin `recurring_events` | `SET reversal_transaction_id` on the record where it is still NULL |
+| EventBridge Scheduler, every 15 min | — | `recurring_service` bin `recurring_events` (sweep handler) | Republish `RecurringPaymentRecorded` / `RecurringPaymentRecordReversed` for records still pending after 10 min, oldest republish first; after 8 attempts the record gets `ledger_failed_at` (`ledger_status: "failed"`) and is no longer republished (`RC-34`). Metrics in `FamilyLedger/Recurring` |
+
 ---
 
 ## 4. Event Flow: Loan Payment → Ledger Choreography *(Sprint 4, implemented — ADR-0009)*
@@ -111,4 +126,32 @@ sequenceDiagram
     DebtEv->>DSQL: UPDATE debt_loan_payments SET linked_transaction_id WHERE linked_transaction_id IS NULL
 
     Note over DebtEv: Every 15 min: republish LoanPaymentRecorded / LoanPaymentReversed<br/>still pending after 10 min; alarm if pending > 1 h
+```
+
+### 4.1 Recurring Payment Record → Ledger *(Sprint 6 B1, implemented)*
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Member as Owner / Member
+    participant RecSvc as recurring_service
+    participant DSQL as Aurora DSQL
+    participant EB as EventBridge
+    participant LedgerEv as ledger_events (ledger_service)
+    participant RecEv as recurring_events (recurring_service)
+
+    Member->>RecSvc: POST /recurring/{id}/records (with idempotency_key)
+    RecSvc->>DSQL: Check item, account (ledger rights), category, paid_date
+    RecSvc->>DSQL: INSERT recurring_payment_records (prev_next_due_date); UPDATE next_due_date
+    RecSvc-->>Member: 201 Created (ledger_status = "pending")
+    RecSvc->>EB: Publish RecurringPaymentRecorded
+
+    EB->>LedgerEv: SQS ledger-events: RecurringPaymentRecorded
+    LedgerEv->>DSQL: INSERT ledger_transactions (kind='expense', source_type='recurring_record')
+    LedgerEv->>EB: Publish TransactionRecorded + RecurringPaymentLedgerized { record_id, transaction_id }
+
+    EB->>RecEv: SQS recurring-events: RecurringPaymentLedgerized
+    RecEv->>DSQL: UPDATE recurring_payment_records SET linked_transaction_id WHERE linked_transaction_id IS NULL
+
+    Note over RecEv: Reverse follows the same path with RecurringPaymentRecordReversed →<br/>Reversal row → RecurringPaymentReversalLedgerized → reversal_transaction_id.<br/>Every 15 min: republish pending events; failed after 8 attempts
 ```
