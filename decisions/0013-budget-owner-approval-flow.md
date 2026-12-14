@@ -1,6 +1,6 @@
 # 0013. Monthly Budget Requires Owner Review and Approval Before Activation
 
-* **Status**: Accepted
+* **Status**: Accepted; [amendment 2026-12-14](#amendment-2026-12-14--manual-draft-envelope-kinds-home-currency-tds) **Proposed**
 * **Date**: 2026-08-26
 * **Deciders**: Dmitri Astafiev
 
@@ -80,3 +80,33 @@ approved_by UUID REFERENCES family_members(id)
 * `PUT /budget/{year}/{month}/envelopes` **must reject modifications** with `409 Conflict` if the budget `status == 'active'`.
 * Only members with `Role::Owner` **may call** `POST /budget/{year}/{month}/approve`.
 * Non-Owner members have read-only access to draft budgets.
+
+---
+
+## Amendment 2026-12-14 — Manual draft, envelope kinds, home currency, TDS
+
+* **Status**: Proposed (drafted 2026-12-14; awaiting the human's acceptance)
+* **Decided input**: [`sprint_6_plan.md`](../roadmap/sprint-6/sprint_6_plan.md) `S6-P0-7` A, `S6-P0-8` A, `S6-P0-9` A, `S6-P0-10` A, `S6-P0-12` A (decided by the human 2026-12-14).
+* **Rules**: `BG-*` in [`budget-approval.md`](../../backend/specs/api/budget-approval.md) (`Draft`).
+
+### Why
+
+The decision above seeds drafts only from the 1st-of-month scheduler, which ships in Sprint 7, while the budget itself ships in Sprint 6. The schema also has no envelope kind, no rule for adding or removing envelopes, no currency rule for envelopes (postponed in the 2026-08-28 design review, item I), and the formula that turns an approved budget into the planner's default `extra_budget` is not written down.
+
+### Changes
+
+1. **Manual draft** — `POST /budget/{year}/{month}` (Owner, `ManageBudget`) creates the month's draft through the domain service `seed_draft`. It is idempotent: if the month already has a budget, it returns that budget (`200`) without changes. The Sprint 7 scheduler calls the same service, so both paths seed the same way.
+2. **Seeding** — committed envelopes: one per category of active, scheduled recurring payments (their monthly shares summed, converted to the home currency at the seeding day's rate). Loan minimums are not an envelope, because loan-payment ledger rows have no category: the budget shows a computed `loan_payments` line (Σ active loans' `monthly_payment`, converted), recomputed on every read. Discretionary envelopes and `total_income_expected` are copied from the previous month's budget when there is one; otherwise the draft has no discretionary envelopes and income `0`.
+3. **Envelope kind** — new column `budget_envelopes.kind` (`committed` / `discretionary`), in place (`IMP-0`).
+4. **Editing** — `PUT /budget/{year}/{month}/envelopes` replaces the whole envelope set and `total_income_expected` while the budget is a draft (envelopes may be added and removed); one envelope per category. When active: `409 BUDGET_ALREADY_ACTIVE`, as above. There is no reopen of an active budget.
+5. **One currency** — every envelope limit and every total is in the family's home currency. `spent` sums the month's non-reversed `expense` rows in the envelope's category; a row in another currency is converted at the rate of its own date (the `fx` lookup rule, `FX-04`). A missing rate does not fail the read: the envelope reports `spent_incomplete` and the missing pairs.
+6. **Totals are computed on read** — `total_committed` (committed envelopes + `loan_payments`), `total_discretionary_limit`, `total_spent`. No total columns are added.
+7. **Spending before approval** — tracked against the draft, with the "Pending Owner Approval" banner (unchanged from the trade-off above, now a rule).
+8. **True Disposable Surplus** — `TDS = total_income_expected − Σ monthly shares of active, unlinked recurring payments − total_discretionary_limit − Σ DebtServiceCost` (all in home currency; linked insurance is inside `DebtServiceCost`, not in the unlinked sum, so it is counted once). TDS may be negative. Amounts in other currencies (recurring shares, `loan_payments`, `DebtServiceCost`) are converted at the read day's rate. Paused loans count in `loan_payments` and `DebtServiceCost`. The planner uses `max(0, TDS)` of the current UTC month's budget (`active`, else `draft`) when `extra_budget` is omitted ([ADR-0010](0010-insurance-linked-recurring-payment.md) amendment 2026-12-14, `LN-*`).
+9. **Permissions** — reading a budget needs `ViewBudget` (Owner, Member; Guest by grant; Child denied). Creating the draft, editing envelopes and approving need `ManageBudget` (Owner only).
+
+### Compliance & Invariants (in addition to the list above)
+
+* A family has at most one budget per month (`UNIQUE (family_id, year_month)`), whichever path created it.
+* Envelope limits and totals are in the family's home currency.
+* An active budget never returns to `draft`.

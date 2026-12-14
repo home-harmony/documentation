@@ -56,7 +56,7 @@ Sprint 8 (Week 21)    ──► E2E Test Suite, Multi-Tenant Security Audit, Loa
 * *Stretch (not done, back in the backlog):* manual loan balance adjustments, plan history.
 * *Also shipped:* Bash and PowerShell deploy scripts (`deployment/scripts/`).
 
-### Sprint 6 (4 Weeks) — ⏭️ Next (from `main`; carry-overs in [`sprint_5_plan.md` §9 and §11](./sprint-5/sprint_5_plan.md#11-sprint-5-close-out-2026-12-11))
+### Sprint 6 (4 Weeks) — 📝 Plan drafted 2026-12-14, Phase 0 open ([`sprint_6_plan.md`](./sprint-6/sprint_6_plan.md); carry-overs in [`sprint_5_plan.md` §9 and §11](./sprint-5/sprint_5_plan.md#11-sprint-5-close-out-2026-12-11))
 * **Recurring Payments Context**: Utilities, subscriptions, rent registry, and loan-bound insurance (`linked_loan_id`, ADR-0010); `LinkedObligationsReader` feeds insurance into `DebtServiceCost`.
 * **Monthly Budget & Governance**: `MonthlyBudget` lifecycle (`Draft` $\rightarrow$ `Active`) with Owner review, limit adjustments, and formal approval endpoint (`POST /budget/{y}/{m}/approve`, ADR-0013); True Disposable Surplus as the planner's default `extra_budget`.
 * **Future Planning Context**: Savings goals timelines and `GoalContribution` child entity tracking.

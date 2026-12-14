@@ -22,10 +22,10 @@ An **Architectural Decision Record (ADR)** is a lightweight document capturing a
 | [0007](0007-loan-kind-dictionary.md) | Loan Kind as Extensible Dictionary (System + Family-Defined) | **Accepted** | 2026-08-26 (rev. 2026-12-04) |
 | [0008](0008-loan-payment-child-entity.md) | LoanPayment as Explicit Child Entity of the Loan Aggregate | **Accepted** | 2026-08-26 (rev. 2026-12-04) |
 | [0009](0009-event-driven-loan-payment-ledger.md) | Event-Driven Loan Payment Ledgerization via EventBridge | **Accepted** | 2026-08-26 (rev. 2026-12-04) |
-| [0010](0010-insurance-linked-recurring-payment.md) | Loan-Bound Insurance Modelled as a Linked RecurringPayment | **Accepted** | 2026-08-26 |
+| [0010](0010-insurance-linked-recurring-payment.md) | Loan-Bound Insurance Modelled as a Linked RecurringPayment | **Accepted** | 2026-08-26 (amendment 2026-12-14 Proposed) |
 | [0011](0011-multi-family-membership.md) | A User May Belong to Multiple Family Workspaces Simultaneously | **Accepted** | 2026-08-26 |
 | [0012](0012-immutable-ledger-transactions.md) | Ledger Transactions Are Immutable — Corrections Via Reversal Pattern | **Accepted** | 2026-08-26 (rev. 2026-12-02) |
-| [0013](0013-budget-owner-approval-flow.md) | Monthly Budget Requires Owner Review and Approval Before Activation | **Accepted** | 2026-08-26 |
+| [0013](0013-budget-owner-approval-flow.md) | Monthly Budget Requires Owner Review and Approval Before Activation | **Accepted** | 2026-08-26 (amendment 2026-12-14 Proposed) |
 | [0014](0014-credit-card-explicit-loan-link.md) | Credit Card PaymentAccount Explicitly Linked to Loan for Debt Planning | **Accepted** | 2026-08-26 (rev. 2026-12-10) |
 | [0015](0015-multi-currency-live-exchange-rates.md) | Multi-Currency Display with Live Exchange Rates and Dual-Amount Cross-Currency Transfers | **Accepted** | 2026-08-26 (rev. 2026-12-02) |
 | [0016](0016-pluggable-exchange-rate-providers.md) | Pluggable ExchangeRateProvider Trait with BNM and ECB Frankfurter Implementations | **Accepted** | 2026-08-26 (amended 2026-12-10) |
@@ -35,7 +35,7 @@ An **Architectural Decision Record (ADR)** is a lightweight document capturing a
 | [0020](0020-atomic-aggregate-update-port.md) | Atomic Aggregate Update Port and Targeted Writes on Aurora DSQL | **Accepted** | 2026-11-27 |
 | [0021](0021-angular-spa-architecture-and-ui-library.md) | Angular Web SPA Architecture, UI Component Library, and Cognito Auth Flow | **Accepted** | 2026-11-26 |
 | [0022](0022-frontend-web-structure-and-styling.md) | Frontend Web Module Organization, Suffixless Role Folders, and Three-Layer Styling | **Accepted** | 2026-11-27 |
-| [0023](0023-domain-crate-bounded-context-modules.md) | Domain Crate Organized as Bounded-Context Modules | **Accepted** | 2026-12-04 (amended 2026-12-09, 2026-12-10) |
+| [0023](0023-domain-crate-bounded-context-modules.md) | Domain Crate Organized as Bounded-Context Modules | **Accepted** | 2026-12-04 (amended 2026-12-09, 2026-12-10; amendment 2026-12-14 Proposed) |
 | [0024](0024-retain-angular-over-svelte.md) | Retain Angular for the Web SPA After the Svelte 5 Spike | **Accepted** | 2026-12-09 |
 | [0025](0025-api-contract-and-typescript-dto-conventions.md) | REST API Contract and TypeScript DTO Conventions | **Accepted** | 2026-12-10 |
 

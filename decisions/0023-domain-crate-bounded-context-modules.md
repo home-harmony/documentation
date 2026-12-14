@@ -1,6 +1,6 @@
 # 0023. Domain Crate Organized as Bounded-Context Modules
 
-* **Status**: Accepted (2026-12-04, option A, decided by the human in Sprint 4 Phase 0 — [`sprint_4_decisions.md`](../roadmap/sprint-4/sprint_4_decisions.md)); amended 2026-12-09 and [2026-12-10](#amendment-2026-12-10--fx-module-for-exchange-rates) (both accepted by the human)
+* **Status**: Accepted (2026-12-04, option A, decided by the human in Sprint 4 Phase 0 — [`sprint_4_decisions.md`](../roadmap/sprint-4/sprint_4_decisions.md)); amended 2026-12-09 and [2026-12-10](#amendment-2026-12-10--fx-module-for-exchange-rates) (both accepted by the human); [amendment 2026-12-14](#amendment-2026-12-14--recurring-budget-planning-modules-errors-and-events-per-context) **Proposed**
 * **Date**: 2026-12-04
 * **Deciders**: Project Owner / HomeHarmony Engineering Team
 * **Related**: [ADR-0003](0003-rust-ddd-clean-architecture.md), [ADR-0020](0020-atomic-aggregate-update-port.md), [`bounded-contexts.md`](../domain/bounded-contexts.md), [refactoring plan](../roadmap/refactoring/domain_bounded_context_modules_plan.md)
@@ -84,3 +84,35 @@ Debt rules (Sprint 4, [`S4-P0-16`](../roadmap/sprint-4/sprint_4_plan.md)):
   * `ledger::ports::ExchangeRateReader` stays in `ledger` (consumer-owned, ADR-0023 cycle-breaking rule); its DSQL implementation calls the `fx` lookup rule. `debt` keeps reusing it through `ledger`. No context imports `fx` in Sprint 5, so the new row adds no edge to the existing graph.
 * **Errors and events**: `fx` errors are added to the root `DomainError` (`S5-P0-10` A). The fetcher emits no domain events.
 * **Enforcement**: `domain/tests/module_boundaries.rs` gains the `fx` row in Sprint 5 B0.
+
+---
+
+## Amendment 2026-12-14 — `recurring`, `budget`, `planning` modules; errors and events per context
+
+* **Status**: Proposed (drafted 2026-12-14; awaiting the human's acceptance)
+* **Decided input**: [`sprint_6_plan.md`](../roadmap/sprint-6/sprint_6_plan.md) `S6-P0-2` A (three services), `S6-P0-3` A (ledger rows through `ledger_events`), `S6-P0-4` A (split errors and events per context), `S6-P0-5` A (`DebtServiceCost` through a read port), all decided by the human 2026-12-14.
+* **New table rows**:
+
+  | Module | May import |
+  | :--- | :--- |
+  | `recurring` | `shared_kernel`, `accounts`, `ledger` |
+  | `budget` | `shared_kernel`, `ledger`, `recurring`, `debt` |
+  | `planning` | `shared_kernel`, `accounts`, `ledger` |
+
+  The graph stays acyclic: no existing module imports the three new ones, and `debt` never imports `recurring`.
+
+* **What each module owns**:
+  * `recurring`: `RecurringPayment` (kind, amount, schedule, `next_due_date`, insurance link), `RecurringPaymentRecord`, the schedule and monthly-share rules (`RC-*`), and ports `RecurringPaymentRepository` and `LoanLinkReader` (reads the loan's family, status and currency for the insurance link, so `recurring` does not import `debt`).
+  * `budget`: `MonthlyBudget`, `BudgetEnvelope`, the draft-seeding service (`seed_draft`, reused by the Sprint 7 scheduler), `spent` and TDS computation (`BG-*`), and ports for what it reads from other contexts (expense totals per category, active loans' monthly payments) where reusing the other context's types is not enough.
+  * `planning`: `SavingsGoal`, `GoalContribution`, pace and status computation (`SG-*`), port `SavingsGoalRepository`.
+* **Cross-context reads**:
+  * `debt::ports::LinkedObligationsReader` stays in `debt` (consumer-owned) and changes to one call per family (`obligations_by_loan`). Its DSQL implementation in `infrastructure` reads `recurring_payments` directly and uses `recurring`'s monthly-share rule; `debt` itself gains no import.
+  * `debt::ports::SurplusReader` (new, consumer-owned) gives the planner the current month's TDS (`current_month_surplus(family_id, today)`); its `infrastructure` implementation calls `budget`'s computation, so `debt` does not import `budget`.
+  * `recurring::ports::LoanLinkReader` returns a `LinkedLoanView` (family, currency, status, deleted) for the insurance link. `recurring` raises its own `RecurringError` variants for link failures, with the same wire codes as the Debt ones (`LOAN_NOT_FOUND`, `LOAN_DELETED`, `LOAN_NOT_ACTIVE`, `CURRENCY_MISMATCH`).
+  * `budget` reuses `recurring`'s monthly share and `debt`'s `DebtServiceCost` instead of copying their formulas.
+* **Ledger rows**: `ledger` never imports `recurring` or `planning`. Ledger constructors for the new rows (`Transaction::record_recurring_expense_at`, `reverse_recurring_expense_at`, `record_goal_contribution_at`, `reverse_goal_contribution_at`) take `shared_kernel` ids (`RecurringPaymentRecordId`, new; `GoalContributionId`, exists) and ledger/kernel values, as the loan-payment constructors do. The row keeps them as `ledger::TransactionSource` (`RecurringRecord(id)` / `GoalContribution(id)`), and the ledger refuses direct amend / delete of rows that have a source (human decision 2026-12-14, `LD-48`–`LD-50`).
+* **Errors and events per context** (`S6-P0-4` A, ADR phases 6–7, deferred by `S4-P0-17` and `S5-P0-10`):
+  * Each context module owns `errors.rs` (`FamilyError`, `AccountsError`, `LedgerError`, `DebtError`, `FxError`, `RecurringError`, `BudgetError`, `PlanningError`) and, where it emits events, `events.rs`.
+  * The crate-root `DomainError` and `DomainEvent` become wrappers with one variant per context. Their serialized forms do not change: the event goldens (`event_wire_format`) and the API error codes stay byte-for-byte the same, which is the acceptance test of the split.
+  * `debt::repayment` gets its own `RepaymentError`, so the sub-module imports `shared_kernel` only and the 2026-12-09 exception for the root `errors` module is no longer needed.
+* **Enforcement**: `domain/tests/module_boundaries.rs` gains the three rows, and the root `errors` / `events` modules may import context modules only for the wrapper variants, in Sprint 6 B0.
