@@ -40,7 +40,7 @@ This document defines the official domain vocabulary, business rules, and calcul
 | **AnnualInterestRate** | Debt Planner | A loan's yearly interest rate, stored as a **fraction** (`0.2499` = 24.99 %, range `0 ..= 9.999999`) and sent on the wire as a percent string (`annual_interest_rate_percent: "24.99"`). Converted with `Decimal` only, never floats (ADR-0008). |
 | **LoanPayment** | Debt Planner | A child entity of `Loan` recording a single payment from a payer account, with its principal/interest split. Enforces `principal_portion + interest_portion == amount` and `principal_portion ≤ current_balance`; `amount` and the portions are in the loan currency. A payer account in another currency also states `source_amount`, what left it in its own currency (**cross-currency loan payment**, Sprint 5); the loan still moves in its own currency only. Ledgerized asynchronously as a `loan_payment` ledger row; "pending ledger" until then (ADR-0009). |
 | **LoanPaymentReversal** | Debt Planner | Undoing a wrong `LoanPayment`. Only the **latest** non-reversed payment of a loan can be reversed: the balance gets the principal back, `next_payment_date` is restored, a `PaidOff` loan reopens, and the ledger writes a standalone `Reversal` row (no corrected row) (ADR-0008, ADR-0009). |
-| **DebtServiceCost** | Debt Planner | The true total monthly cost of servicing a loan: `monthly_payment + sum(linked_insurance_payments)`. Used in the True Disposable Surplus formula and as each loan's minimum in the payoff engine. Linked obligations count as `0` until Sprint 5 (ADR-0010). |
+| **DebtServiceCost** | Debt Planner | The true total monthly cash obligation of servicing a loan: `monthly_payment + Σ monthly_share(active non-deleted linked insurance)` (`RC-21`, `LN-58..62`, ADR-0010). Used in the True Disposable Surplus formula (`BG-14`), `PortfolioHash` staleness (`LN-62`), and reported per loan on repayment plans (`LN-59`, `LN-61`), but never applied to the loan balance in the payoff engine (which uses `monthly_payment`). |
 | **LinkedCreditCard** | Debt Planner | *(Sprint 5 B1.)* A `PaymentAccount(CreditCard)` explicitly linked to a `Loan` of the system `credit_card` kind via `linked_account_id` (`POST /loans/{id}/link`, or `POST /loans` with `linked_account_id`). A card links to at most one non-deleted loan. While linked, the loan's `balance_source` is `linked_account` and its balance is **derived at read time** from the card's ledger balance (`max(0, −card.current_balance)`, read through `LinkedAccountBalanceReader`); there is no event-synced counter. The kind is locked and the balance is not an input. A payment on a linked loan (**linked payment**) is principal-only and goes into the card (`destination_account_id`); it never pays the loan off. **Unlink** freezes the derived balance as the manual balance; linked payments can then no longer be reversed (ADR-0014 revision 2026-12-10, `LN-22..27`, `LN-57`). |
 | **Avalanche Strategy** | Debt Planner | Debt payoff method that sends the `SnowflakePool` to the loan with the highest `AnnualInterestRate` first (ties: lower balance, then `loan_id`), minimizing total interest paid. |
 | **Snowball Strategy** | Debt Planner | Debt payoff method that sends the `SnowflakePool` to the loan with the lowest `current_balance` first (ties: higher rate, then `loan_id`), for psychological momentum. |
@@ -74,7 +74,9 @@ True Disposable Surplus =
 
 ### 2.2 Loan Debt Service Cost
 
-$$\text{DebtServiceCost}(\text{loan}) = \text{loan.monthly\_payment} + \sum_{\text{linked}} \text{RecurringPayment.amount}$$
+$$\text{DebtServiceCost}(\text{loan}) = \text{loan.monthly\_payment} + \sum_{\text{active linked insurance}} \text{MonthlyShare}(\text{insurance})$$
+
+Each linked insurance's `MonthlyShare` is rounded half-even to 2 decimal places per item before summing (`RC-21`, `LN-58`). Linked insurance is cash out, not principal, so the payoff engine reduces loan balances using `monthly_payment` only (`LN-59`, `LN-61`).
 
 ### 2.3 Recurring Payment Proration Formula (`MonthlyShare`)
 To calculate `MonthlyCommittedAmount`, each recurring payment contributes its **monthly share** (`RC-09`):
@@ -86,11 +88,13 @@ To calculate `MonthlyCommittedAmount`, each recurring payment contributes its **
 Each share is rounded half-even to 2 decimal places **per item**, in the item's currency, before any sum (ADR-0005); e.g. annual `0.30 EUR` → `0.02 EUR`.
 
 ### 2.4 Loan Payoff & Payment Rollover
-Each simulated month, interest is `round_half_even(balance × rate / 12, 2)`, every active loan gets its minimum (capped at `balance + interest`), and the `SnowflakePool` goes to the target loan. `Paused` loans are excluded; the horizon is capped at 600 months.
+Each simulated month, interest is `round_half_even(balance × rate / 12, 2)`, every active loan gets its minimum (`monthly_payment`, capped at `balance + interest`), and the `SnowflakePool` goes to the target loan. `Paused` loans are excluded; the horizon is capped at 600 months.
 
 When Loan $L_1$ is paid off ($Balance = 0$):
-$$\text{Freed Payment} = \text{DebtServiceCost}(L_1) = \text{Minimum Payment}(L_1) + \sum_{\text{linked}} \text{Insurance}(L_1)$$
+$$\text{Freed Payment} = \text{Minimum Payment}(L_1) = L_1.\text{monthly\_payment}$$
 $$\text{New Extra Budget for } L_2 = \text{Previous Extra Budget} + \text{Freed Payment}$$
+
+*(Linked insurance is not auto-deactivated on payoff and is not rolled over into principal payments — the Owner decides whether to cancel or keep it, `S6-P0-15`.)*
 
 ---
 
