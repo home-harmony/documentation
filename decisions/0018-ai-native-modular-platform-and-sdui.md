@@ -1,8 +1,9 @@
 # 0018. AI-Native Modular Platform Evolution, Tiered Cost Funnel, and Declarative SDUI
 
-* **Status**: Accepted
+* **Status**: Accepted (amended 2026-12-15)
 * **Date**: 2026-11-14
 * **Deciders**: Project Owner / AI Architecture Advisor
+* **Amended by**: [ADR-0026](0026-expo-react-native-mobile-app.md): the mobile app is built with Expo (React Native + TypeScript) instead of Flutter. The platform split itself is unchanged.
 
 ---
 
@@ -16,7 +17,7 @@ However, building an AI-first system presents four major engineering and product
 3. **UX Friction of Chat-Only Interfaces**: Users do not want to type long text prompts in a chat box for routine daily actions; they need tactile, point-and-click / tap-friendly controls (buttons, sliders, confirmation cards, visual charts).
 4. **Time-to-Market (Scope Creep)**: Attempting to ship all domains and full generative AI capabilities simultaneously delays the initial MVP launch of `FamilyLedger`.
 
-We need an architecture that enables a fast deterministic MVP launch (`$0.00` token cost), seamlessly layers **AWS Bedrock** and **MCP (Model Context Protocol)** on top without UI rewrites, and scales across **Mobile (Flutter)** and **Web + Admin (Angular)**.
+We need an architecture that enables a fast deterministic MVP launch (`$0.00` token cost), seamlessly layers **AWS Bedrock** and **MCP (Model Context Protocol)** on top without UI rewrites, and scales across **Mobile (Expo / React Native, [ADR-0026](0026-expo-react-native-mobile-app.md))** and **Web + Admin (Angular)**.
 
 ---
 
@@ -26,7 +27,7 @@ We need an architecture that enables a fast deterministic MVP launch (`$0.00` to
 * **Tactile Declarative UX (Not Simple Chat)**: AI interactions must render structured, interactive UI cards (buttons, sliders, category pickers) rather than plain text chat replies.
 * **Strict Financial Integrity**: All monetary calculations, ledger mutations, and RBAC checks must execute in deterministic Rust code (`domain/`), never inside an LLM.
 * **Fast Phased Delivery**: Launch the deterministic `FamilyLedger` core first (Phase 1.0), activate AWS Bedrock SDUI cards second (Phase 1.1), add AI-generated chart specs third (Phase 1.2), and expand to new domain plugins later (Phase 2.0+).
-* **Unified Multi-Platform Primitives**: Share the same declarative UI component contracts across **Mobile (Flutter)** and **Web + Admin Control Plane (Angular)**.
+* **Unified Multi-Platform Primitives**: Share the same declarative UI component contracts across **Mobile (Expo / React Native)** and **Web + Admin Control Plane (Angular)**.
 
 ---
 
@@ -61,8 +62,8 @@ Chosen option: **Option 3 (Phased Dual-Surface Architecture with Tiered Cost Fun
 3. **Self-Learning Rule Graduation (`AI -> Rule`)**:
    * When a user confirms a `TransactionDraftCard` (whether entered manually or parsed by AI from voice/text/receipt), the merchant-to-category mapping is persisted to `ledger_categorization_rules` so all future occurrences resolve at **Tier 1 for `$0`**.
 
-4. **Platform Split (Flutter Mobile vs. Angular Web + Admin)**:
-   * **Mobile UI (Flutter)**: Streamlined daily family companion for 3-second transaction entry, envelope monitoring, and tapping SDUI action cards.
+4. **Platform Split (Expo Mobile vs. Angular Web + Admin)**:
+   * **Mobile UI (Expo / React Native + TypeScript, [ADR-0026](0026-expo-react-native-mobile-app.md); originally Flutter)**: Streamlined daily family companion for 3-second transaction entry, envelope monitoring, and tapping SDUI action cards.
    * **Web UI (Angular)**: Full functional parity with Mobile **plus** large-screen analytical visualizations (`Sankey/Waterfall Cashflow`, `Income vs Expense`, `Category Treemap/Donut`, `Envelope Bullet Charts`, `Debt Payoff Timeline`) **and** the **Admin Control Plane** (RBAC & `Role::Child` governance, categorization rules editor, ledger amendment inspector, module registry, and AI token budget controls in `family_system_settings`).
 
 ---
@@ -79,7 +80,7 @@ Chosen option: **Option 3 (Phased Dual-Surface Architecture with Tiered Cost Fun
 
 ### Option 3: Phased Dual-Surface + Tiered Cost Funnel + Typed SDUI Cards
 * **Positive**: Fast MVP launch with `$0` token cost; zero LLM math errors; instant REST button clicks; automatic graduation of AI insights into free deterministic rules; unified AWS IAM security via AWS Bedrock.
-* **Negative**: Requires maintaining versioned JSON contracts for the SDUI card catalog across Rust, Angular (TypeScript), and Flutter (Dart).
+* **Negative**: Requires maintaining versioned JSON contracts for the SDUI card catalog across Rust, Angular (TypeScript), and the Expo mobile app (TypeScript, [ADR-0026](0026-expo-react-native-mobile-app.md)).
 
 ---
 

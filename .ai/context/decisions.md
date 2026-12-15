@@ -73,3 +73,8 @@ Chronological summary complementing formal Architecture Decision Records in [`do
 
   The 144 `Draft` rules (`RC`, `BG`, `SG`, `FM-35..43`, `LD-34..50`, `LN-58..66`) and the 5 Proposed Revisions were approved as written. Each rule turns `Approved` with its tests, per slice.
 - **See**: [`sprint_6_plan.md`](../../roadmap/sprint-6/sprint_6_plan.md) §5, [`0010`](../../decisions/0010-insurance-linked-recurring-payment.md), [`0013`](../../decisions/0013-budget-owner-approval-flow.md), [`0023`](../../decisions/0023-domain-crate-bounded-context-modules.md).
+
+## 2026-12-15 — Expo for the Mobile App (`ADR-0026`, amends `ADR-0018`)
+- **Decision**: Build the mobile app in `frontend-mobile/` with **Expo (React Native + TypeScript)** instead of Flutter. Deciding constraints: a resource-limited Windows development PC, no Mac, no store accounts yet, and a family audience. Expo needs almost no local tooling, builds Android and iOS in the cloud (EAS Build), ships JS-only fixes over the air (EAS Update) and keeps the client side on TypeScript with the ADR-0025 conventions. Baseline: Expo Router, Zod at the HTTP boundary, money as decimal strings, a separate public Cognito app client with PKCE (`expo-auth-session`), tokens in `expo-secure-store`. Distribution: APK / Firebase App Distribution first, Google Play and TestFlight later.
+- **Alternatives rejected**: Flutter (heavier Windows toolchain, no iOS builds without a Mac, a third language); Kotlin / Compose Multiplatform; Capacitor or Tauri around the Angular SPA; PWA only.
+- **See**: [`0026-expo-react-native-mobile-app.md`](../../decisions/0026-expo-react-native-mobile-app.md), [`0018`](../../decisions/0018-ai-native-modular-platform-and-sdui.md).

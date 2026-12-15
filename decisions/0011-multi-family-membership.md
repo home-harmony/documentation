@@ -63,7 +63,7 @@ Chosen option: **Option 3 — Global User Identity with `X-Family-Id` Context He
 ### Positive Consequences
 
 * Single user account can participate in multiple family workspaces seamlessly.
-* Switching between families in the Web SPA or Flutter mobile app is a simple client-side state update of `X-Family-Id`.
+* Switching between families in the Web SPA or the Expo mobile app ([ADR-0026](0026-expo-react-native-mobile-app.md)) is a simple client-side state update of `X-Family-Id`.
 * Database multi-tenancy remains clean, with `family_id` acting as the tenant boundary for all domain tables.
 
 ### Negative Consequences / Trade-offs

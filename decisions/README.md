@@ -30,7 +30,7 @@ An **Architectural Decision Record (ADR)** is a lightweight document capturing a
 | [0015](0015-multi-currency-live-exchange-rates.md) | Multi-Currency Display with Live Exchange Rates and Dual-Amount Cross-Currency Transfers | **Accepted** | 2026-08-26 (rev. 2026-12-02) |
 | [0016](0016-pluggable-exchange-rate-providers.md) | Pluggable ExchangeRateProvider Trait with BNM and ECB Frankfurter Implementations | **Accepted** | 2026-08-26 (amended 2026-12-10) |
 | [0017](0017-cdc-and-event-publishing-strategies.md) | Change Data Capture (CDC) and Event Publishing Strategies (Kinesis vs. EventBridge Outbox) | **Accepted** | 2026-09-05 |
-| [0018](0018-ai-native-modular-platform-and-sdui.md) | AI-Native Modular Platform Evolution, Tiered Cost Funnel, and Declarative SDUI | **Accepted** | 2026-11-14 |
+| [0018](0018-ai-native-modular-platform-and-sdui.md) | AI-Native Modular Platform Evolution, Tiered Cost Funnel, and Declarative SDUI | **Accepted** | 2026-11-14 (amended 2026-12-15 by [0026](0026-expo-react-native-mobile-app.md)) |
 | [0019](0019-declarative-test-specifications.md) | Declarative Behavior Specifications and AI-First Verification Workflow | **Accepted** | 2026-11-20 |
 | [0020](0020-atomic-aggregate-update-port.md) | Atomic Aggregate Update Port and Targeted Writes on Aurora DSQL | **Accepted** | 2026-11-27 |
 | [0021](0021-angular-spa-architecture-and-ui-library.md) | Angular Web SPA Architecture, UI Component Library, and Cognito Auth Flow | **Accepted** | 2026-11-26 |
@@ -38,7 +38,7 @@ An **Architectural Decision Record (ADR)** is a lightweight document capturing a
 | [0023](0023-domain-crate-bounded-context-modules.md) | Domain Crate Organized as Bounded-Context Modules | **Accepted** | 2026-12-04 (amended 2026-12-09, 2026-12-10, 2026-12-14) |
 | [0024](0024-retain-angular-over-svelte.md) | Retain Angular for the Web SPA After the Svelte 5 Spike | **Accepted** | 2026-12-09 |
 | [0025](0025-api-contract-and-typescript-dto-conventions.md) | REST API Contract and TypeScript DTO Conventions | **Accepted** | 2026-12-10 |
-| [0026](0026-expo-react-native-mobile-app.md) | Expo (React Native + TypeScript) for the Mobile App Instead of Flutter | **Proposed** | 2026-12-14 |
+| [0026](0026-expo-react-native-mobile-app.md) | Expo (React Native + TypeScript) for the Mobile App Instead of Flutter | **Accepted** | 2026-12-14 (accepted 2026-12-15) |
 
 ---
 

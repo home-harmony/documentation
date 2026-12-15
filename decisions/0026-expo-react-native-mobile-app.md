@@ -1,6 +1,6 @@
 # 0026. Expo (React Native + TypeScript) for the Mobile App Instead of Flutter
 
-* **Status**: Proposed
+* **Status**: Accepted (by the human, 2026-12-15)
 * **Date**: 2026-12-14
 * **Deciders**: Project Owner / AI Architecture Advisor
 * **Amends**: [ADR-0018](0018-ai-native-modular-platform-and-sdui.md) §4 "Platform Split" (Flutter → Expo); the mobile repository of [ADR-0004](0004-multi-repo-organization.md) stays `frontend-mobile/`

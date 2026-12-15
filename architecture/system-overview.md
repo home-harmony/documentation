@@ -10,7 +10,7 @@ graph TD
     CloudFront -->|Static Assets| S3[S3 Static Hosting]
     
     ClientWeb -->|API Requests with X-Family-Id| APIGW[API Gateway HTTP API]
-    ClientMobile[Flutter Android App] -->|API Requests with X-Family-Id| APIGW
+    ClientMobile[Expo Mobile App - Android, iOS later] -->|API Requests with X-Family-Id| APIGW
     
     APIGW -->|JWT Validation| Cognito[AWS Cognito User Pool]
     APIGW -->|Proxy| ServiceLambdas[Rust Lambda Microservices]

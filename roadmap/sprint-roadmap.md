@@ -43,7 +43,7 @@ Sprint 8 (Week 21)    ──► E2E test suite, multi-tenant security audit, loa
 * **Identity & Family context**: `Family`, `FamilyMember` and `InviteToken` aggregates, RPITIT ports, `lambdas/family_service`.
 * **Multi-family workspaces**: users can belong to several families, chosen with the `X-Family-Id` header (ADR-0011) and `GET /profile/families`.
 * **Roles and permissions**: fixed roles `Owner`, `Member`, `Child`, and `Guest` with Owner-assigned `GuestPermission` flags (ADR-0011).
-* **3-stack SAM deployment & Angular web UI**: `core` + `data` + `services` stacks with a non-admin `DSQL_USER`, and the Angular SPA ([ADR-0021](../decisions/0021-angular-spa-architecture-and-ui-library.md), [ADR-0022](../decisions/0022-frontend-web-structure-and-styling.md)) in `frontend-web/` (`spartan/ui`, Cognito Hosted UI PKCE, family switcher, member management, EN/RU). *(Flutter mobile UI stays deferred to `frontend-mobile/`.)*
+* **3-stack SAM deployment & Angular web UI**: `core` + `data` + `services` stacks with a non-admin `DSQL_USER`, and the Angular SPA ([ADR-0021](../decisions/0021-angular-spa-architecture-and-ui-library.md), [ADR-0022](../decisions/0022-frontend-web-structure-and-styling.md)) in `frontend-web/` (`spartan/ui`, Cognito Hosted UI PKCE, family switcher, member management, EN/RU). *(The mobile UI stays deferred to `frontend-mobile/`; Expo per [ADR-0026](../decisions/0026-expo-react-native-mobile-app.md).)*
 
 ### Sprint 3 (3 weeks) — ✅ Done (merged to `main` 2026-12-04; [`sprint_3_plan.md`](./sprint-3/sprint_3_plan.md))
 * **Payment Accounts context**: `PaymentAccount` aggregate (credit cards, debit cards, cash, bank accounts) and `accounts_service`.
@@ -88,7 +88,7 @@ Scope cut `S6-P0-1` = A (decided 2026-12-14): all three contexts in the backend;
 Its scope grew with the Sprint 5 and 6 cuts and is re-sized in its own Phase 0.
 
 * **Scheduled automation**: 1st-of-month EventBridge Scheduler rule that calls the Sprint 6 draft-seeding service; `RecurringPaymentMissed`. (Daily FX fetch shipped in Sprint 5; month-end snapshots in Sprint 3.)
-* **Notification service**: web push (Angular) and FCM (Flutter) for bill reminders, budget threshold warnings (> 80 %) and the linked-insurance review on `LoanPaidOff`.
+* **Notification service**: web push (Angular) and mobile push via `expo-notifications` (FCM on Android) for bill reminders, budget threshold warnings (> 80 %) and the linked-insurance review on `LoanPaidOff`.
 * **Carried from Sprint 6** (`S6-P0-1`, `S6-P0-14`): Goals UI if cut; ADR-0025 rollout to the `accounts`, `ledger` and `family` features; `/join` sign-up for invited new users and the Google OIDC decision.
 * **Resilience & caching**: offline client caching and OCC conflict retry hardening with `aurora-dsql-sqlx-connector`.
 
@@ -104,7 +104,7 @@ Its scope grew with the Sprint 5 and 6 cuts and is re-sized in its own Phase 0.
 * **Analytics**: `GET /analytics/monthly-surplus` (TDS over a trailing average of real income; needs income classification), category spending reports, balance history views.
 * **Debt Planner**: manual loan balance adjustments; plan history / `?preview=true`.
 * **Budget**: reopening an approved budget; per-currency envelopes.
-* **Flutter mobile app** (`frontend-mobile/`).
+* **Expo mobile app** (`frontend-mobile/`, [ADR-0026](../decisions/0026-expo-react-native-mobile-app.md)): Android first through APK / Firebase App Distribution, Google Play and iOS later.
 
 ## Post-MVP investigations
 

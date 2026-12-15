@@ -5,7 +5,7 @@
 * **Deciders**: Core Engineering Team
 
 ## Context and Problem Statement
-The Home Harmony system comprises multiple disparate codebases: backend Rust microservices, central architecture documentation, an Angular Web SPA, and a Flutter mobile application. We need an organizational structure that maintains clear Git boundaries while enabling seamless agentic pair programming across repositories.
+The Home Harmony system comprises multiple disparate codebases: backend Rust microservices, central architecture documentation, an Angular Web SPA, and a mobile application (Expo / React Native since [ADR-0026](0026-expo-react-native-mobile-app.md); originally planned in Flutter). We need an organizational structure that maintains clear Git boundaries while enabling seamless agentic pair programming across repositories.
 
 ## Decision Drivers
 * Independent Git versioning, branching, and CI/CD pipelines for backend, documentation, and frontend.
