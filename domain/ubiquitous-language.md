@@ -61,16 +61,16 @@ This document defines the official domain vocabulary, business rules, and calcul
 
 ### 2.1 True Disposable Surplus Formula
 
-All monetary amounts are normalized to `HomeDisplayCurrency` using the `ExchangeRate` from the rate lookup for the evaluation day prior to evaluation:
+All foreign-currency obligations are normalized to `HomeDisplayCurrency` using the `ExchangeRate` from the `FX-04` lookup for the evaluation day (`read_day`, `BG-14`). When any required rate is unavailable, TDS is `null` and the missing pairs are reported in `surplus_missing_pairs` (`BG-36`):
 
 ```
 True Disposable Surplus =
-    Average Monthly Income                        (in HomeDisplayCurrency)
-  − Total Monthly Recurring Obligations           (active unlinked RecurringPayments)
-  − Total Discretionary Budget Ceiling            (living expenses target envelopes)
-  − Sum of All Loan DebtServiceCosts              (monthly_payment + linked insurance)
+    MonthlyBudget.total_income_expected           (in HomeDisplayCurrency)
+  − Σ MonthlyShare(active, unlinked, scheduled RecurringPayments)
+  − Total Discretionary Budget Ceiling            (SUM discretionary envelope limits)
+  − Σ DebtServiceCost(Active | Paused Loans)      (monthly_payment + linked insurance monthly shares)
   ────────────────────────────────────────────────────────────────────────────────────
-  = Extra Monthly Budget Available for Debt Acceleration
+  = Signed Monthly Surplus (Planner default extra_budget = max(0, TDS), LN-63..65)
 ```
 
 ### 2.2 Loan Debt Service Cost

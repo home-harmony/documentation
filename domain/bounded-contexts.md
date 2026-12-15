@@ -41,7 +41,8 @@
 
 *Sprint 6 B0*: `recurring`, `budget` and `planning` are skeletons (aggregates land in B1, B3 and B5). Cross-context reads go through consumer-owned ports, implemented in `infrastructure`:
 - `debt::ports::LinkedObligationsReader` (`obligations_by_loan(family_id) -> HashMap<LoanId, NonNegativeMoney>` and `linked_insurance_counts(family_id) -> HashMap<LoanId, u32>`) — monthly linked-insurance share and active linked-insurance count per loan, one read-only SQL query per family (`DsqlLinkedObligationsReader`; a loan without insurance is absent, read as `0`).
-- `debt::ports::SurplusReader::current_month_surplus(family_id, today) -> Option<SurplusView>` — the current month's TDS for the planner, so `debt` does not import `budget`. Shape only; implementation B4.
+- `debt::ports::SurplusReader::current_month_surplus(family_id, today) -> Option<SurplusView>` — the current month's TDS for the planner, so `debt` does not import `budget` (`DsqlSurplusReader`, Sprint 6 B4, delegating to `budget::compute_true_disposable_surplus`).
+- `budget::ports::{MonthlySpendingReader, BudgetLoanReader}` — consumer-owned read-only ports (`DsqlMonthlySpendingReader`, `DsqlBudgetLoanReader`, Sprint 6 B4) loading non-reversed monthly `expense`/`loan_payment` rows and `Active`/`Paused` loans for `spent`, `loan_payments`, and TDS evaluation.
 - `recurring::ports::LoanLinkReader::linked_loan(family_id, loan_id) -> Option<LinkedLoanView>` — the loan an insurance links to, as `recurring`'s own view (never `debt::Loan`). Shape only; implementation B2.
 
 ---
@@ -267,7 +268,7 @@ Monthly spending envelopes in the family's home currency (`ADR-0013`, `specs/api
   - `id: BudgetEnvelopeId`, `budget_id: BudgetId`, `category_id: CategoryId` (visible active `Expense` category; unique per budget)
   - `kind: EnvelopeKind` (`committed` / `discretionary`)
   - `limit_amount: NonNegativeMoney` (home currency, `>= 0`), `order_index: i16` (`>= 0`, ties ordered by category name), `alert_threshold_percent: i16` (`1..=100`, default `80`)
-  - *Note: `spent` is computed dynamically via `SUM(ledger_transactions)` at read time in slice B4 (no stored `spent_value` column) to avoid OCC hot rows and handle amendments accurately.*
+  - *Note: `spent`, `loan_payments`, `alert_reached`, and `true_disposable_surplus` are evaluated on read (`evaluate_budget`, Sprint 6 B4): `spent` sums non-reversed `expense` ledger rows in UTC month boundaries converted at each transaction date's FX rate (flagging `spent_incomplete` / `missing_pairs` instead of failing); `loan_payments` tracks `Active` + `Paused` loan minimums (`amount`) at the read-day FX rate and non-reversed `loan_payment` rows (`spent`) at each row date's FX rate; `true_disposable_surplus` (TDS) is signed home currency or `null` with `surplus_missing_pairs` when a rate is missing on read.*
 
 *Lifecycle Flow Note (`BG-01..06`, `BG-16..38`):*
 1. Owner calls `POST /budget/{year}/{month}` (idempotent per month; Sprint 7 scheduler calls the same `seed_draft` domain service) → seeds committed envelopes per category of active scheduled recurring payments (converted half-even at seeding-day FX rate), copies discretionary envelopes and expected income from the previous month (`draft` or `active`; committed wins on category overlap), and emits `BudgetDraftCreated`.
