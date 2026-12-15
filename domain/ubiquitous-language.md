@@ -33,14 +33,15 @@ This document defines the official domain vocabulary, business rules, and calcul
 | **SourcedTransaction** | Ledger Core | *(Sprint 6 B1.)* A ledger row written from another context's record — a `RecurringPaymentRecord` or a `GoalContribution` — and marked with that `source`. It cannot be amended or deleted on `/transactions` (`CANNOT_MUTATE_SOURCED_TRANSACTION`); it changes only through its source's reverse, which writes a plain `Reversal` row (`LD-48..LD-50`). |
 | **LoanBoundInsurance** | Recurring Payments | A `RecurringPayment` of kind `insurance` with a `linked_loan_id` set. Represents mandatory insurance costs tied to a specific loan (e.g., PMI or homeowner's insurance). |
 | **Discretionary Spending** | Budget & Limits | Flexible living expenses (groceries, dining, entertainment) bounded by monthly category envelope limits. |
-| **BudgetDraft** | Budget & Limits | A `MonthlyBudget` in `Draft` status, auto-created on the 1st of each month. The Owner reviews and adjusts envelope limits before approving. |
+| **BudgetDraft** | Budget & Limits | *(Sprint 6 B3.)* A `MonthlyBudget` in `Draft` status, created idempotently by the Owner via `POST /budget/{year}/{month}` (or the Sprint 7 1st-of-month scheduler) by seeding committed envelopes from active scheduled recurring payments and copying discretionary envelopes and expected income from the previous month (`BG-01..06`, `BG-33..35`, ADR-0013). The Owner reviews and adjusts envelope limits before approving. |
+| **EnvelopeKind** | Budget & Limits | *(Sprint 6 B3.)* Classification of a `BudgetEnvelope`: `committed` (seeded from active scheduled recurring payments) or `discretionary` (copied from the previous month or added by the Owner). The Owner may change an envelope's kind and limits while the budget is `Draft` (`BG-39`). |
 | **True Disposable Surplus** | Debt Planner | The real disposable monthly savings available for debt acceleration after accounting for committed bills, loan debt service costs, and living expenses. |
 | **Loan** | Debt Planner | Aggregate root for one debt owed by the family. `principal`, currency and `opened_date` are immutable after creation; `current_balance` (≥ 0), `principal` and `monthly_payment` share the loan's currency. Status `Active ↔ Paused` by edit; `PaidOff` is entered only by a payment and left only by a `LoanPaymentReversal` (ADR-0008). |
 | **LoanKind** | Debt Planner | A categorization label for a loan. System-standard kinds (mortgage, car loan, student loan, etc.) apply to all families, are read-only and are seeded by the Rust seeder in `migrate_runner` with fixed UUIDs. Families may also create, rename and soft-delete custom kinds in their own language; their `code` is server-generated (ADR-0007). |
 | **AnnualInterestRate** | Debt Planner | A loan's yearly interest rate, stored as a **fraction** (`0.2499` = 24.99 %, range `0 ..= 9.999999`) and sent on the wire as a percent string (`annual_interest_rate_percent: "24.99"`). Converted with `Decimal` only, never floats (ADR-0008). |
 | **LoanPayment** | Debt Planner | A child entity of `Loan` recording a single payment from a payer account, with its principal/interest split. Enforces `principal_portion + interest_portion == amount` and `principal_portion ≤ current_balance`; `amount` and the portions are in the loan currency. A payer account in another currency also states `source_amount`, what left it in its own currency (**cross-currency loan payment**, Sprint 5); the loan still moves in its own currency only. Ledgerized asynchronously as a `loan_payment` ledger row; "pending ledger" until then (ADR-0009). |
 | **LoanPaymentReversal** | Debt Planner | Undoing a wrong `LoanPayment`. Only the **latest** non-reversed payment of a loan can be reversed: the balance gets the principal back, `next_payment_date` is restored, a `PaidOff` loan reopens, and the ledger writes a standalone `Reversal` row (no corrected row) (ADR-0008, ADR-0009). |
-| **DebtServiceCost** | Debt Planner | The true total monthly cost of servicing a loan: `monthly_payment + sum(linked_insurance_payments)`. Used in the True Disposable Surplus formula and as each loan's minimum in the payoff engine. Linked obligations count as `0` until Sprint 5 (ADR-0010). |
+| **DebtServiceCost** | Debt Planner | The true total monthly cash obligation of servicing a loan: `monthly_payment + Σ monthly_share(active non-deleted linked insurance)` (`RC-21`, `LN-58..62`, ADR-0010). Used in the True Disposable Surplus formula (`BG-14`), `PortfolioHash` staleness (`LN-62`), and reported per loan on repayment plans (`LN-59`, `LN-61`), but never applied to the loan balance in the payoff engine (which uses `monthly_payment`). |
 | **LinkedCreditCard** | Debt Planner | *(Sprint 5 B1.)* A `PaymentAccount(CreditCard)` explicitly linked to a `Loan` of the system `credit_card` kind via `linked_account_id` (`POST /loans/{id}/link`, or `POST /loans` with `linked_account_id`). A card links to at most one non-deleted loan. While linked, the loan's `balance_source` is `linked_account` and its balance is **derived at read time** from the card's ledger balance (`max(0, −card.current_balance)`, read through `LinkedAccountBalanceReader`); there is no event-synced counter. The kind is locked and the balance is not an input. A payment on a linked loan (**linked payment**) is principal-only and goes into the card (`destination_account_id`); it never pays the loan off. **Unlink** freezes the derived balance as the manual balance; linked payments can then no longer be reversed (ADR-0014 revision 2026-12-10, `LN-22..27`, `LN-57`). |
 | **Avalanche Strategy** | Debt Planner | Debt payoff method that sends the `SnowflakePool` to the loan with the highest `AnnualInterestRate` first (ties: lower balance, then `loan_id`), minimizing total interest paid. |
 | **Snowball Strategy** | Debt Planner | Debt payoff method that sends the `SnowflakePool` to the loan with the lowest `current_balance` first (ties: higher rate, then `loan_id`), for psychological momentum. |
@@ -74,7 +75,9 @@ True Disposable Surplus =
 
 ### 2.2 Loan Debt Service Cost
 
-$$\text{DebtServiceCost}(\text{loan}) = \text{loan.monthly\_payment} + \sum_{\text{linked}} \text{RecurringPayment.amount}$$
+$$\text{DebtServiceCost}(\text{loan}) = \text{loan.monthly\_payment} + \sum_{\text{active linked insurance}} \text{MonthlyShare}(\text{insurance})$$
+
+Each linked insurance's `MonthlyShare` is rounded half-even to 2 decimal places per item before summing (`RC-21`, `LN-58`). Linked insurance is cash out, not principal, so the payoff engine reduces loan balances using `monthly_payment` only (`LN-59`, `LN-61`).
 
 ### 2.3 Recurring Payment Proration Formula (`MonthlyShare`)
 To calculate `MonthlyCommittedAmount`, each recurring payment contributes its **monthly share** (`RC-09`):
@@ -86,11 +89,13 @@ To calculate `MonthlyCommittedAmount`, each recurring payment contributes its **
 Each share is rounded half-even to 2 decimal places **per item**, in the item's currency, before any sum (ADR-0005); e.g. annual `0.30 EUR` → `0.02 EUR`.
 
 ### 2.4 Loan Payoff & Payment Rollover
-Each simulated month, interest is `round_half_even(balance × rate / 12, 2)`, every active loan gets its minimum (capped at `balance + interest`), and the `SnowflakePool` goes to the target loan. `Paused` loans are excluded; the horizon is capped at 600 months.
+Each simulated month, interest is `round_half_even(balance × rate / 12, 2)`, every active loan gets its minimum (`monthly_payment`, capped at `balance + interest`), and the `SnowflakePool` goes to the target loan. `Paused` loans are excluded; the horizon is capped at 600 months.
 
 When Loan $L_1$ is paid off ($Balance = 0$):
-$$\text{Freed Payment} = \text{DebtServiceCost}(L_1) = \text{Minimum Payment}(L_1) + \sum_{\text{linked}} \text{Insurance}(L_1)$$
+$$\text{Freed Payment} = \text{Minimum Payment}(L_1) = L_1.\text{monthly\_payment}$$
 $$\text{New Extra Budget for } L_2 = \text{Previous Extra Budget} + \text{Freed Payment}$$
+
+*(Linked insurance is not auto-deactivated on payoff and is not rolled over into principal payments — the Owner decides whether to cancel or keep it, `S6-P0-15`.)*
 
 ---
 
@@ -102,7 +107,7 @@ $$\text{New Extra Budget for } L_2 = \text{Previous Extra Budget} + \text{Freed 
 4. **Cross-Currency Dual-Amount Invariant**: Every transaction leg requires `PositiveMoney` (`> 0`). When source and destination account currencies differ on a `Transfer` or `CashWithdrawal`, `destination_amount` must be populated in the destination account's currency (and must be absent when currencies match). A `LoanPayment` row follows the same rule (Sprint 5, `LD-33`): its `amount` is always what left the payer account, and a cross-currency payment carries the loan amount as `destination_amount`.
 5. **LoanPayment Split Invariant**: For every `LoanPayment`, `principal_portion + interest_portion == amount`, and (for unlinked loans) `principal_portion ≤ current_balance` of the loan before the payment.
 6. **Ledger Immutability Invariant**: No `UPDATE` or hard-`DELETE` of financial fields on `ledger_transactions`. Corrections use `TransactionAmendment` (`Reversal` + new corrected entry with `original.deleted_at = NULL`); `deleted_at` is set only by explicit transaction soft-deletion, at most once.
-7. **Budget Approval Invariant**: `BudgetEnvelope` limits are read-only once `MonthlyBudget.status == 'active'`. Only `Role::Owner` can approve a draft budget.
+7. **Budget Approval Invariant**: `BudgetEnvelope` limits are read-only once `MonthlyBudget.status == 'active'`. Only `Role::Owner` (`ManageBudget`) can create a draft, edit envelopes (including committed limits and kinds, `BG-39`), or approve a draft budget.
 8. **Soft-Delete Invariant**: Entity state changes must never physically erase business records (`deleted_at TIMESTAMPTZ NULL`).
 9. **Exchange Rate Staleness Rule**: All currency conversions use the rate lookup (`FX-04`) for the day of the conversion, i.e. the latest official `rate_date` on or before it. Responses carry the `rate_date` used (`GET /exchange-rates`, repayment plans), so the UI can show a warning banner when it is more than 48 hours old.
 10. **Permission Scope Invariant**: `GuestPermission` flags are only configurable for `Role::Guest` members. `Owner`, `Member`, and `Child` roles have fixed, non-configurable `FamilyMemberCapability` sets (enforced once when constructing `FamilyActor`).

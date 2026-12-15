@@ -40,7 +40,7 @@
 **Errors and events per context** (Sprint 6 B0, `S6-P0-4` A): each module owns `errors.rs` (`FamilyError`, `AccountsError`, `LedgerError`, `DebtError`, `FxError`) and, where it emits events, `events.rs` (`FamilyEvent`, `AccountsEvent`, `LedgerEvent`, `DebtEvent`). The crate-root `DomainError` keeps the shared variants (money, currency, account/category lookups, idempotency, role, invariant, internal) and wraps the rest as `DomainError::Debt(DebtError::…)` etc.; the root `DomainEvent` is an untagged wrapper (`DomainEvent::Ledger(LedgerEvent::…)`). Wire codes and event JSON are unchanged (`event_wire_format` goldens, `api/src/errors.rs` table). An event belongs to the context that **emits** it: `LoanPaymentLedgerized` and `LoanPaymentReversalLedgerized` are `LedgerEvent`s, because the ledger builds them and does not import `debt`. The root modules import context modules only for the wrapper variants (`module_boundaries.rs`). Specs keep writing `DomainError::X` / `DomainEvent::X`, which means the variant wherever it lives ([`specs/README.md`](../../backend/specs/README.md)).
 
 *Sprint 6 B0*: `recurring`, `budget` and `planning` are skeletons (aggregates land in B1, B3 and B5). Cross-context reads go through consumer-owned ports, implemented in `infrastructure`:
-- `debt::ports::LinkedObligationsReader::obligations_by_loan(family_id) -> HashMap<LoanId, NonNegativeMoney>` — monthly linked-insurance share per loan, one call per family (a loan without insurance is absent, read as `0`). Wired today as the stub `ZeroLinkedObligationsReader` (empty map) until B2.
+- `debt::ports::LinkedObligationsReader` (`obligations_by_loan(family_id) -> HashMap<LoanId, NonNegativeMoney>` and `linked_insurance_counts(family_id) -> HashMap<LoanId, u32>`) — monthly linked-insurance share and active linked-insurance count per loan, one read-only SQL query per family (`DsqlLinkedObligationsReader`; a loan without insurance is absent, read as `0`).
 - `debt::ports::SurplusReader::current_month_surplus(family_id, today) -> Option<SurplusView>` — the current month's TDS for the planner, so `debt` does not import `budget`. Shape only; implementation B4.
 - `recurring::ports::LoanLinkReader::linked_loan(family_id, loan_id) -> Option<LinkedLoanView>` — the loan an insurance links to, as `recurring`'s own view (never `debt::Loan`). Shape only; implementation B2.
 
@@ -167,7 +167,7 @@ Active loan registry, loan payments, and repayment plan generation (Avalanche vs
 - `domain/src/debt/`: `loan_kind.rs` (`LoanKind`), `loan.rs` (`Loan`), `loan_payment.rs` (its `LoanPayment` child, `PaymentPurpose`), `ports.rs`, `value_objects/` (`LoanName`, `LenderName`, `LoanKindName`, `AnnualInterestRate`, `LoanStatus`), `repayment/` (payoff engine: `RepaymentPlanCalculator`, `Strategy`, `MonthlyProjection`, `LoanPayoffSummary`, `PlanSummary`, `PlanResult`).
 - Imports: `debt` → `shared_kernel`, `accounts`, `ledger`; `debt::repayment` → `shared_kernel` only (it returns its own `RepaymentError`; `debt/errors.rs` converts it to `DomainError`, and `RepaymentPlanCalculator::simulate` / `debt::compute_monthly_interest` keep returning `DomainError` — Sprint 6 B0); `ledger` never imports `debt` (enforced by `domain/tests/module_boundaries.rs`).
 - Reused ports (not copied): `ledger::{AccountAccessReader, ExchangeRateReader, FamilyCurrencyReader}`, `accounts::AccountKind`, and `ledger::authorize_account_recording(actor: FamilyActor, account: &AccountAccess)` (`LD-12`/`LD-21`) for the payer-account check.
-- Debt-owned ports in `debt::ports`: `LoanKindRepository`, `LoanRepository`, `LinkedObligationsReader` (stub `ZeroLinkedObligationsReader` returns an empty map until Sprint 6 B2), `SurplusReader` (Sprint 6 B0, shape only). Sprint 5 adds `LinkedAccountBalanceReader` (B1: card balances for many cards in one read-only transaction) and `RepaymentPlanRepository` (B2: append-only plan storage, newest per strategy). Both are implemented by `DsqlLoanRepository`.
+- Debt-owned ports in `debt::ports`: `LoanKindRepository`, `LoanRepository`, `LinkedObligationsReader` (implemented by `DsqlLinkedObligationsReader` in Sprint 6 B2), `SurplusReader` (Sprint 6 B0, shape only). Sprint 5 adds `LinkedAccountBalanceReader` (B1: card balances for many cards in one read-only transaction) and `RepaymentPlanRepository` (B2: append-only plan storage, newest per strategy). Both are implemented by `DsqlLoanRepository`.
 - Debt errors and events: `debt::DebtError` and `debt::DebtEvent`, wrapped by the crate-root `DomainError::Debt` / `DomainEvent::Debt` (Sprint 6 B0, `S6-P0-4` A; until then in the root enums, `S4-P0-17`). The ledger's replies `LoanPaymentLedgerized` / `LoanPaymentReversalLedgerized` are `ledger::LedgerEvent`s.
 - Service: `lambdas/debt_planner_service` (Axum HTTP API) with a second bin `debt_events` (consumes `LoanPaymentLedgerized` / `LoanPaymentReversalLedgerized`, runs the 15-minute reconciliation sweep). `ledger_service` gets a `ledger_events` bin that turns `LoanPaymentRecorded` / `LoanPaymentReversed` into ledger rows.
 
@@ -234,7 +234,7 @@ Registry of all committed obligations (utilities, subscriptions, insurance, rent
   - `payment_account_id: AccountId` (required; an active account of the family in the item currency, `RC-04`)
   - `category_id: CategoryId` (required; a visible, active `Expense` category, `RC-05`)
   - `next_due_date: Option<NaiveDate>` — the earliest due date from today on create, on a schedule change and on reactivation (`RC-07`, `RC-11`); each record advances it one period from the stored date (`RC-08`, `RC-22`); `None` for `Irregular`
-  - `linked_loan_id: Option<LoanId>` (insurance only, slice B2)
+  - `linked_loan_id: Option<LoanId>` (insurance only, same family, live/not paid-off, same currency, `RC-17..20`)
   - `notes: Option<RecurringNotes>` (`1..=1000` chars; blank = none)
   - `is_active: bool`, `created_at`, `deleted_at: Option<DateTime<Utc>>` (soft delete; a deleted item is "not found" everywhere)
 - **`RecurringPaymentRecord`** (child entity, UUID v7): one actual payment — `actual_amount: PositiveMoney` (free, in the item currency), `paid_date` (from the item's creation date to tomorrow UTC, `RC-24`), `payment_account_id`, `category_id`, `recorded_by`, `prev_next_due_date` (restored on reversal), `idempotency_key` (in the request body, ADR-0025), `linked_transaction_id`, `reversed_at` / `reversed_by` / `reversal_transaction_id`, and the ledger bookkeeping `ledger_attempts`, `last_republished_at`, `ledger_failed_at` → `ledger_status` (`pending` / `ledgerized` / `failed`). Only the latest non-reversed record can be reversed (`RC-29`).
@@ -245,7 +245,7 @@ Registry of all committed obligations (utilities, subscriptions, insurance, rent
 *Authorization:* read needs `ViewRecurring`; register / update / delete need `ManageRecurring`; record and reverse need `ManageRecurring` **and** the ledger right to record on the item's account (`RC-32`).
 
 *Notes:*
-- *A `RecurringPayment(insurance)` with `linked_loan_id` set is called a `LoanBoundInsurance`. The `DebtServiceCost` for a loan = `monthly_payment + SUM(linked RecurringPayments)` (slice B2 refines this with monthly shares).*
+- *A `RecurringPayment(insurance)` with `linked_loan_id` set is called a `LoanBoundInsurance`. The `DebtServiceCost` for a loan = `monthly_payment + Σ monthly_share(active non-deleted linked insurance)` (`RC-21`, `LN-58..62`), read in one batch query per family via `DsqlLinkedObligationsReader`. Linked insurance is never applied to the loan principal in the payoff engine (`LN-59`).*
 - *When `LoanPaidOff` event fires, `notification_service` sends Owner a reminder to review linked insurance payments.*
 
 ---
@@ -253,28 +253,26 @@ Registry of all committed obligations (utilities, subscriptions, insurance, rent
 ## 6. Budget & Limits Context
 
 ### Responsibility
-Monthly spending envelopes. Automatically pre-seeded with committed recurring obligations, with user-configured discretionary spending limits.
+Monthly spending envelopes in the family's home currency (`ADR-0013`, `specs/api/budget-approval.md`). Idempotent Owner-triggered draft creation (`POST /budget/{year}/{month}`, shared with the Sprint 7 1st-of-month scheduler) seeds committed envelopes from active scheduled recurring payments and copies discretionary envelopes and expected income from the previous month.
 
 ### Aggregates & Entities
-- **`MonthlyBudget` (Aggregate Root)**:
-  - `id: BudgetId`, `family_id: FamilyId`, `year_month: YearMonth`
-  - `status: BudgetStatus` (`Draft`, `Active`)
-  - `total_income_expected: Money`
-  - `total_committed: Money` (sum of active recurring obligations)
-  - `total_discretionary_limit: Money`
-  - `envelopes: Vec<BudgetEnvelope>`
-  - `approved_by: Option<MemberId>`
-  - `approved_at: Option<DateTime<Utc>>`
-- **`BudgetEnvelope` (Child Entity)**:
-  - `id: BudgetEnvelopeId`, `budget_id: BudgetId`, `category_id: CategoryId`
-  - `limit_amount: Money`, `order_index: i16`, `alert_threshold_percent: i16` (1..=100)
-  - *Note: `spent` is computed dynamically via `SUM(ledger_transactions)` at read time (no stored `spent_value` column) to avoid OCC hot rows and handle amendments accurately.*
+- **`MonthlyBudget` (Aggregate Root, UUID v4)**:
+  - `id: BudgetId`, `family_id: FamilyId`, `year_month: YearMonth` (unique per family)
+  - `status: BudgetStatus` (`Draft`, `Active`; no reopen)
+  - `total_income_expected: NonNegativeMoney` (home currency)
+  - `envelopes: Vec<BudgetEnvelope>` (totals `total_committed`, `total_discretionary_limit`, `total_spent`, `loan_payments`, and `true_disposable_surplus` are computed on read, not stored)
+  - `created_at: DateTime<Utc>`, `created_by: MemberId`
+  - `approved_by: Option<MemberId>`, `approved_at: Option<DateTime<Utc>>`
+- **`BudgetEnvelope` (Child Entity, UUID v4)**:
+  - `id: BudgetEnvelopeId`, `budget_id: BudgetId`, `category_id: CategoryId` (visible active `Expense` category; unique per budget)
+  - `kind: EnvelopeKind` (`committed` / `discretionary`)
+  - `limit_amount: NonNegativeMoney` (home currency, `>= 0`), `order_index: i16` (`>= 0`, ties ordered by category name), `alert_threshold_percent: i16` (`1..=100`, default `80`)
+  - *Note: `spent` is computed dynamically via `SUM(ledger_transactions)` at read time in slice B4 (no stored `spent_value` column) to avoid OCC hot rows and handle amendments accurately.*
 
-*Lifecycle Flow Note:*
-1. EventBridge Scheduler fires on 1st of month → `BudgetDraftCreated` → `budget_service` creates MonthlyBudget(status=Draft)
-2. Recurring payments auto-seed Committed envelopes
-3. Owner reviews, adjusts discretionary limits
-4. Owner approves → `BudgetApproved` → status=Active, envelopes locked (historical months remain `Active` for read-only reporting)
+*Lifecycle Flow Note (`BG-01..06`, `BG-16..38`):*
+1. Owner calls `POST /budget/{year}/{month}` (idempotent per month; Sprint 7 scheduler calls the same `seed_draft` domain service) → seeds committed envelopes per category of active scheduled recurring payments (converted half-even at seeding-day FX rate), copies discretionary envelopes and expected income from the previous month (`draft` or `active`; committed wins on category overlap), and emits `BudgetDraftCreated`.
+2. Owner replaces the envelope set and expected income in `Draft` via `PUT /budget/{year}/{month}/envelopes` (`ManageBudget`; may edit both committed and discretionary envelopes, `BG-39`).
+3. Owner approves via `POST /budget/{year}/{month}/approve` → transitions to `Active`, locks envelopes (`409 BUDGET_ALREADY_ACTIVE` on further edits or approvals), and emits `BudgetApproved`.
 
 ---
 
