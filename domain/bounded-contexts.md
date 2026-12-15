@@ -253,28 +253,26 @@ Registry of all committed obligations (utilities, subscriptions, insurance, rent
 ## 6. Budget & Limits Context
 
 ### Responsibility
-Monthly spending envelopes. Automatically pre-seeded with committed recurring obligations, with user-configured discretionary spending limits.
+Monthly spending envelopes in the family's home currency (`ADR-0013`, `specs/api/budget-approval.md`). Idempotent Owner-triggered draft creation (`POST /budget/{year}/{month}`, shared with the Sprint 7 1st-of-month scheduler) seeds committed envelopes from active scheduled recurring payments and copies discretionary envelopes and expected income from the previous month.
 
 ### Aggregates & Entities
-- **`MonthlyBudget` (Aggregate Root)**:
-  - `id: BudgetId`, `family_id: FamilyId`, `year_month: YearMonth`
-  - `status: BudgetStatus` (`Draft`, `Active`)
-  - `total_income_expected: Money`
-  - `total_committed: Money` (sum of active recurring obligations)
-  - `total_discretionary_limit: Money`
-  - `envelopes: Vec<BudgetEnvelope>`
-  - `approved_by: Option<MemberId>`
-  - `approved_at: Option<DateTime<Utc>>`
-- **`BudgetEnvelope` (Child Entity)**:
-  - `id: BudgetEnvelopeId`, `budget_id: BudgetId`, `category_id: CategoryId`
-  - `limit_amount: Money`, `order_index: i16`, `alert_threshold_percent: i16` (1..=100)
-  - *Note: `spent` is computed dynamically via `SUM(ledger_transactions)` at read time (no stored `spent_value` column) to avoid OCC hot rows and handle amendments accurately.*
+- **`MonthlyBudget` (Aggregate Root, UUID v4)**:
+  - `id: BudgetId`, `family_id: FamilyId`, `year_month: YearMonth` (unique per family)
+  - `status: BudgetStatus` (`Draft`, `Active`; no reopen)
+  - `total_income_expected: NonNegativeMoney` (home currency)
+  - `envelopes: Vec<BudgetEnvelope>` (totals `total_committed`, `total_discretionary_limit`, `total_spent`, `loan_payments`, and `true_disposable_surplus` are computed on read, not stored)
+  - `created_at: DateTime<Utc>`, `created_by: MemberId`
+  - `approved_by: Option<MemberId>`, `approved_at: Option<DateTime<Utc>>`
+- **`BudgetEnvelope` (Child Entity, UUID v4)**:
+  - `id: BudgetEnvelopeId`, `budget_id: BudgetId`, `category_id: CategoryId` (visible active `Expense` category; unique per budget)
+  - `kind: EnvelopeKind` (`committed` / `discretionary`)
+  - `limit_amount: NonNegativeMoney` (home currency, `>= 0`), `order_index: i16` (`>= 0`, ties ordered by category name), `alert_threshold_percent: i16` (`1..=100`, default `80`)
+  - *Note: `spent` is computed dynamically via `SUM(ledger_transactions)` at read time in slice B4 (no stored `spent_value` column) to avoid OCC hot rows and handle amendments accurately.*
 
-*Lifecycle Flow Note:*
-1. EventBridge Scheduler fires on 1st of month → `BudgetDraftCreated` → `budget_service` creates MonthlyBudget(status=Draft)
-2. Recurring payments auto-seed Committed envelopes
-3. Owner reviews, adjusts discretionary limits
-4. Owner approves → `BudgetApproved` → status=Active, envelopes locked (historical months remain `Active` for read-only reporting)
+*Lifecycle Flow Note (`BG-01..06`, `BG-16..38`):*
+1. Owner calls `POST /budget/{year}/{month}` (idempotent per month; Sprint 7 scheduler calls the same `seed_draft` domain service) → seeds committed envelopes per category of active scheduled recurring payments (converted half-even at seeding-day FX rate), copies discretionary envelopes and expected income from the previous month (`draft` or `active`; committed wins on category overlap), and emits `BudgetDraftCreated`.
+2. Owner replaces the envelope set and expected income in `Draft` via `PUT /budget/{year}/{month}/envelopes` (`ManageBudget`; may edit both committed and discretionary envelopes, `BG-39`).
+3. Owner approves via `POST /budget/{year}/{month}/approve` → transitions to `Active`, locks envelopes (`409 BUDGET_ALREADY_ACTIVE` on further edits or approvals), and emits `BudgetApproved`.
 
 ---
 

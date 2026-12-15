@@ -224,12 +224,19 @@ POST   /recurring/{id}/records/{record_id}/reverse         # Reverse the latest 
 
 **Recurring Error Codes**: `400 INVALID_JSON`, `400 INVALID_RECURRING_PAYMENT_ID` (path id not a UUID v4), `400 INVALID_RECURRING_RECORD_ID` (not a UUID v7), `400 INVALID_QUERY_PARAM`, `400 INVALID_PAGE_LIMIT`, `400 INVALID_CURSOR`, `403 INSUFFICIENT_ROLE`, `404 RECURRING_PAYMENT_NOT_FOUND` (also for a soft-deleted item and for a record of another item), `404 ACCOUNT_NOT_FOUND`, `404 CATEGORY_NOT_FOUND`, `409 RECURRING_PAYMENT_INACTIVE`, `409 RECURRING_RECORD_NOT_REVERSIBLE`, `409 IDEMPOTENCY_CONFLICT`, `410 ACCOUNT_DELETED`, `410 CATEGORY_DELETED`, `422 INVALID_RECURRING_NAME`, `422 INVALID_RECURRING_NOTES`, `422 INVALID_RECURRING_SCHEDULE`, `422 INVALID_PAYMENT_DATE`, `422 NON_POSITIVE_AMOUNT`, `422 CURRENCY_MISMATCH`, `422 CATEGORY_KIND_MISMATCH`. Insurance link (slice B2): `422 INSURANCE_LINK_NOT_ALLOWED`, `404 LOAN_NOT_FOUND`, `410 LOAN_DELETED`, `409 LOAN_NOT_ACTIVE`.
 
-### 2.7 Monthly Budget & Envelopes
+### 2.7 Monthly Budget & Envelopes (`budget_service`, Sprint 6 B3; spec `backend/specs/api/budget-approval.md`)
 ```http
-GET    /budget/{year}/{month}            # Get monthly budget with status (Draft/Active), envelopes, and spent amounts
-PUT    /budget/{year}/{month}/envelopes  # Draft status only: adjust discretionary envelope spending limits
-POST   /budget/{year}/{month}/approve    # Owner only: approve draft budget -> transitions to Active, locks envelope limits (ADR-0013)
+POST   /budget/{year}/{month}            # Owner only (ManageBudget): idempotently seed a draft budget (201 Created, or 200 OK if already exists; BG-01..06, BG-33..35)
+GET    /budget/{year}/{month}            # ViewBudget: get monthly budget with status, envelopes, totals, spent, and TDS (404 BUDGET_NOT_FOUND if absent; BG-07..08, BG-29..30)
+PUT    /budget/{year}/{month}/envelopes  # Owner only (ManageBudget): Draft only — replace expected income and entire envelope set (200 OK full body; 409 BUDGET_ALREADY_ACTIVE if active; BG-16..25, BG-32, BG-37..39)
+POST   /budget/{year}/{month}/approve    # Owner only (ManageBudget): approve draft -> Active, locks envelopes, emits BudgetApproved (200 OK full body; 409 BUDGET_ALREADY_ACTIVE if active; BG-25..28)
 ```
+
+Path `{year}/{month}` accepts padded or unpadded months (`1..=12`) and years `1970..=9999`; invalid values return `422 INVALID_YEAR_MONTH` after the capability check (`BG-05`, `BG-30`, `BG-31`).
+
+**`BudgetResponse` Schema**: `{ id: UUID, family_id: UUID, year_month: "YYYY-MM", status: "draft" | "active", total_income_expected: MoneyDto, envelopes: [{ id: UUID, kind: "committed" | "discretionary", category_id: UUID, limit_amount: MoneyDto, order_index: i16, alert_threshold_percent: 1..100, spent: MoneyDto, remaining: MoneyDto, alert_reached: bool, spent_incomplete: bool, missing_pairs: string[] }], loan_payments: { amount: MoneyDto, spent: MoneyDto }, total_committed: MoneyDto, total_discretionary_limit: MoneyDto, total_spent: MoneyDto, spent_incomplete: bool, missing_pairs: string[], true_disposable_surplus: MoneyDto | null, surplus_missing_pairs: string[], created_at: ISO8601, created_by: UUID, approved_at: ISO8601 | null, approved_by: UUID | null }`. Envelopes are ordered by `order_index` ascending, ties by category name (`BG-23`, `BG-38`). *(Ledger `spent`, `loan_payments`, and `true_disposable_surplus` are populated in Sprint 6 B4.)*
+
+**Budget Error Codes**: `400 INVALID_JSON`, `403 INSUFFICIENT_ROLE`, `404 BUDGET_NOT_FOUND`, `404 CATEGORY_NOT_FOUND`, `409 BUDGET_ALREADY_ACTIVE`, `410 CATEGORY_DELETED`, `422 INVALID_YEAR_MONTH`, `422 DUPLICATE_ENVELOPE_CATEGORY`, `422 INVALID_ENVELOPE` *(negative limit/order_index or alert_threshold_percent outside 1..=100)*, `422 NEGATIVE_AMOUNT` *(negative `total_income_expected`)*, `422 CURRENCY_MISMATCH`, `422 CATEGORY_KIND_MISMATCH`, `422 EXCHANGE_RATE_UNAVAILABLE` *(with `missing_pairs` on seeding)*.
 
 ### 2.8 Savings Goals (Future Planning)
 ```http

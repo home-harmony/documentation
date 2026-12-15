@@ -54,9 +54,9 @@ sequenceDiagram
 | `LoanPaymentReversalLedgerized` | Ledger Core | `ledger_events` wrote the standalone `Reversal` row *(Sprint 4, implemented in B6)* | Carries `{ family_id, payment_id, reversal_transaction_id, amendment_of_id, source_account_id, destination_account_id, amount, original_occurred_at, reversed_by, occurred_at }`. `snapshot_worker` rebuilds the payer account; `debt_events` sets `debt_loan_payments.reversal_transaction_id` by `(family_id, payment_id)`. `TransactionReversed` is not used (it describes amend pairs only) |
 | ~~`CreditCardSpendingUpdatedLoanBalance`~~ | Debt Planner | *Superseded (`S4-P0-2`, Sprint 5)* | Not built. A linked credit-card loan's balance is derived at read time from the card's ledger balance; no sync event or consumer |
 | `LoanPaidOff` | Debt Planner | A payment brings the loan balance to 0 *(Sprint 4, implemented)* | No consumer in Sprint 4; Sprint 7 notifies the Owner to review linked insurance. The payoff engine rolls freed payments over at compute time |
-| `BudgetDraftCreated` | Budget & Limits | 1st of month Scheduler | Creates `MonthlyBudget` in `Draft` status; delivers push notification to Owner |
-| `BudgetApproved` | Budget & Limits | Owner approves draft budget | Transitions status to `Active`; locks envelope limits |
-| `BudgetAlertTriggered` | Budget & Limits | Spending exceeds alert threshold (e.g. 80%) | Delivers push notification warning |
+| `BudgetDraftCreated` | Budget & Limits | `POST /budget/{year}/{month}` creates a new draft *(Sprint 6 B3, implemented; Sprint 7 adds 1st-of-month scheduler trigger)* | Carries `{ family_id, budget_id, year_month, created_by, occurred_at }` (`BG-06`); `0` events on idempotent replay (`BG-04`) |
+| `BudgetApproved` | Budget & Limits | `POST /budget/{year}/{month}/approve` by Owner *(Sprint 6 B3, implemented)* | Carries `{ family_id, budget_id, year_month, approved_by, occurred_at }` (`BG-28`); transitions status to `Active` and locks envelope limits |
+| ~~`BudgetAlertTriggered`~~ | Budget & Limits | *Not built (Sprint 7).* Spending exceeds alert threshold (e.g. 80%) | Delivers push notification warning |
 | `GoalCreated` | Future Planning | New savings goal registered | Calculates required monthly contribution timeline |
 | `GoalContributionRecorded` | Future Planning | Deposit recorded against goal | Recomputes `current_saved` and `OnTrack`/`Behind` status |
 | `ExchangeRatesRefreshed` | Infrastructure | Daily Scheduler fetch | Upserts latest rates in `exchange_rates`; triggers recalculation of home-currency totals |
