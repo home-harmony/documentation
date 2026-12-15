@@ -57,8 +57,11 @@ sequenceDiagram
 | `BudgetDraftCreated` | Budget & Limits | `POST /budget/{year}/{month}` creates a new draft *(Sprint 6 B3, implemented; Sprint 7 adds 1st-of-month scheduler trigger)* | Carries `{ family_id, budget_id, year_month, created_by, occurred_at }` (`BG-06`); `0` events on idempotent replay (`BG-04`) |
 | `BudgetApproved` | Budget & Limits | `POST /budget/{year}/{month}/approve` by Owner *(Sprint 6 B3, implemented)* | Carries `{ family_id, budget_id, year_month, approved_by, occurred_at }` (`BG-28`); transitions status to `Active` and locks envelope limits |
 | ~~`BudgetAlertTriggered`~~ | Budget & Limits | *Not built (Sprint 7).* Spending exceeds alert threshold (e.g. 80%) | Delivers push notification warning |
-| `GoalCreated` | Future Planning | New savings goal registered | Calculates required monthly contribution timeline |
-| `GoalContributionRecorded` | Future Planning | Deposit recorded against goal | Recomputes `current_saved` and `OnTrack`/`Behind` status |
+| ~~`GoalCreated`~~ | Future Planning | *Not built in Sprint 6 (Q5).* Goal create/update/cancel/delete emit 0 events | — |
+| `GoalContributionRecorded` | Future Planning | `POST /goals/{id}/contributions` (`201`; 0 events on `200` replay) *(Sprint 6 B5, implemented)* | Carries `{ family_id, goal_id, goal_name, contribution_id, source_account_id, destination_account_id, amount, contributed_date, recorded_by, occurred_at }`. When both account ids are set, `ledger_events` inserts a same-currency `transfer` `SourcedTransaction` (`description = goal_name`, `LD-40`); otherwise bookkeeping-only (`LD-42`, acked with no ledger row) |
+| `GoalContributionLedgerized` | Ledger Core | `ledger_events` wrote the `transfer` row of a contribution *(Sprint 6 B5, implemented)* | Carries `{ family_id, goal_id, contribution_id, transaction_id, occurred_at }`; same `transaction_id` on every replay (`LD-43`). `planning_events` stores `linked_transaction_id` (`SG-35`) |
+| `GoalContributionReversed` | Future Planning | `POST /goals/{id}/contributions/{contribution_id}/reverse` on the latest non-reversed contribution *(Sprint 6 B5, implemented)* | Carries `{ family_id, goal_id, contribution_id, source_account_id, destination_account_id, reversed_by, occurred_at }`. When both account ids are set, `ledger_events` writes the standalone `Reversal` (`LD-44`); not acknowledged while the `transfer` row is missing (`LD-46` (c)) |
+| `GoalContributionReversalLedgerized` | Ledger Core | `ledger_events` wrote the `Reversal` of a contribution's `transfer` row *(Sprint 6 B5, implemented)* | Carries `{ family_id, goal_id, contribution_id, reversal_transaction_id, amendment_of_id, source_account_id, destination_account_id, amount, original_occurred_at, reversed_by, occurred_at }`. `snapshot_worker` rebuilds both accounts; `planning_events` stores `reversal_transaction_id` (`SG-35`) |
 | `ExchangeRatesRefreshed` | Infrastructure | Daily Scheduler fetch | Upserts latest rates in `exchange_rates`; triggers recalculation of home-currency totals |
 
 ---
@@ -94,6 +97,19 @@ The loan-payment pattern of §3.1, generalised to recurring payment records (led
 | `RecurringPaymentLedgerized` | `recurring-events` + DLQ | `recurring_service` bin `recurring_events` | `SET linked_transaction_id` on the record where it is still NULL |
 | `RecurringPaymentReversalLedgerized` | `recurring-events` + DLQ | `recurring_service` bin `recurring_events` | `SET reversal_transaction_id` on the record where it is still NULL |
 | EventBridge Scheduler, every 15 min | — | `recurring_service` bin `recurring_events` (sweep handler) | Republish `RecurringPaymentRecorded` / `RecurringPaymentRecordReversed` for records still pending after 10 min, oldest republish first; after 8 attempts the record gets `ledger_failed_at` (`ledger_status: "failed"`) and is no longer republished (`RC-34`). Metrics in `FamilyLedger/Recurring` |
+
+### 3.3 Goal Contribution Consumers & Reconciliation Sweep *(Sprint 6 B5, implemented)*
+
+Same choreography pattern as §3.1–§3.2 (`source = goal_contribution`, `LD-48`), restricted to contributions expecting a ledger row (`source_account_id IS NOT NULL AND destination_account_id IS NOT NULL`, `SG-17`, `SG-36`):
+
+| Rule (detail-type) | Queue | Consumer | Action |
+| :--- | :--- | :--- | :--- |
+| `GoalContributionRecorded` | `ledger-events` + DLQ | `ledger_service` bin `ledger_events` | When both accounts are set: `Transaction::record_goal_contribution_at` -> insert `transfer` row (`description = goal_name`, `occurred_at = contributed_date 12:00:00Z`) -> publish `TransactionRecorded` + `GoalContributionLedgerized`. Otherwise bookkeeping-only: ack with 0 rows (`LD-42`) |
+| `GoalContributionReversed` | `ledger-events` + DLQ | `ledger_service` bin `ledger_events` | When both accounts are set: `Transaction::reverse_goal_contribution_at` -> insert standalone `Reversal` -> publish `GoalContributionReversalLedgerized` (**not acknowledged** if original `transfer` row missing, `LD-46` (c)). Bookkeeping-only: ack (`LD-46` (a)-(b)) |
+| `GoalContributionLedgerized` | `planning-events` + DLQ | `planning_service` bin `planning_events` | `SET linked_transaction_id` where NULL and reset sweep bookkeeping (`SG-35`) |
+| `GoalContributionReversalLedgerized` | `planning-events` + DLQ | `planning_service` bin `planning_events` | `SET reversal_transaction_id` where NULL and reset sweep bookkeeping (`SG-35`) |
+| `GoalContributionReversalLedgerized` | `snapshot-events` + DLQ | `snapshot_worker` | Rebuild source and destination account snapshots |
+| EventBridge Scheduler, every 15 min | — | `planning_service` bin `planning_events` (sweep handler) | Republish `GoalContributionRecorded` / `GoalContributionReversed` for ledger-expected contributions pending >= 10 min; mark `ledger_failed_at` after 8 attempts; emit EMF metrics in `FamilyLedger/Planning` (`SG-36`). Bookkeeping-only contributions never match |
 
 ---
 
@@ -154,4 +170,32 @@ sequenceDiagram
     RecEv->>DSQL: UPDATE recurring_payment_records SET linked_transaction_id WHERE linked_transaction_id IS NULL
 
     Note over RecEv: Reverse follows the same path with RecurringPaymentRecordReversed →<br/>Reversal row → RecurringPaymentReversalLedgerized → reversal_transaction_id.<br/>Every 15 min: republish pending events; failed after 8 attempts
+```
+
+### 4.2 Goal Contribution -> Ledger Choreography *(Sprint 6 B5, implemented)*
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Member as Owner / Member / Child
+    participant PlanSvc as planning_service
+    participant DSQL as Aurora DSQL
+    participant EB as EventBridge
+    participant LedgerEv as ledger_events (ledger_service)
+    participant PlanEv as planning_events (planning_service)
+
+    Member->>PlanSvc: POST /goals/{id}/contributions (with idempotency_key)
+    PlanSvc->>DSQL: Check auth, goal active, dates, accounts (same currency, src != dst)
+    PlanSvc->>DSQL: INSERT goal_contributions (destination_account_id = goal.linked_account_id); UPDATE status
+    PlanSvc-->>Member: 201 Created (ledger_status = "pending" | "not_applicable")
+    PlanSvc->>EB: Publish GoalContributionRecorded
+
+    EB->>LedgerEv: SQS ledger-events: GoalContributionRecorded (both accounts set)
+    LedgerEv->>DSQL: INSERT ledger_transactions (kind='transfer', source_type='goal_contribution')
+    LedgerEv->>EB: Publish TransactionRecorded + GoalContributionLedgerized { contribution_id, transaction_id }
+
+    EB->>PlanEv: SQS planning-events: GoalContributionLedgerized
+    PlanEv->>DSQL: UPDATE goal_contributions SET linked_transaction_id WHERE linked_transaction_id IS NULL
+
+    Note over PlanEv: Reverse follows the same path with GoalContributionReversed -> Reversal row -><br/>GoalContributionReversalLedgerized -> reversal_transaction_id. Sweep every 15 min (>= 10 min, max 8 attempts)
 ```

@@ -437,7 +437,7 @@ CREATE TABLE goal_contributions (
 );
 ```
 
-*Sprint 6 (`B0`, 2026-12-14, `IMP-0`)*: `budget_monthly_budgets.created_by`, `budget_envelopes.kind` and the marked `goal_contributions` columns and FKs were added **in place** to `20260616000014`, `20260616000015` and `20260616000017` (the dev schema must be re-created; still **46** migrations / **28** async indexes). The tables have no repository yet (budget B3, goals B5).
+*Sprint 6 (`B0`, 2026-12-14, `IMP-0`)*: `budget_monthly_budgets.created_by`, `budget_envelopes.kind` and the marked `goal_contributions` columns and FKs were added **in place** to `20260616000014`, `20260616000015` and `20260616000017`. *Sprint 6 B3 (2026-12-15)*: `budget_*` served by `DsqlBudgetRepository`. *Sprint 6 B5 (2026-12-15)*: `planning_savings_goals` and `goal_contributions` are served by `DsqlSavingsGoalRepository`, and async sweep index `idx_goal_contributions_pending_ledger` (`20261215000001`) brings the workspace total to **48** migrations / **30** async indexes.
 
 ---
 
@@ -462,7 +462,7 @@ CREATE TABLE exchange_rates (
 
 ---
 
-## 2. Asynchronous Indexes (28 Indexes)
+## 2. Asynchronous Indexes (30 Indexes)
 
 Indexes are created asynchronously via `CREATE INDEX ASYNC` to respect Aurora DSQL rules (explicit `ASC`/`DESC` sort modifiers are omitted because Aurora DSQL index definitions do not support them; the planner uses backward index scans for `ORDER BY ... DESC`):
 
@@ -505,6 +505,7 @@ CREATE INDEX ASYNC idx_recurring_records ON recurring_payment_records (recurring
 -- 7. Savings Goals
 CREATE INDEX ASYNC idx_goals_family ON planning_savings_goals (family_id, status);
 CREATE INDEX ASYNC idx_goal_contributions ON goal_contributions (goal_id, contributed_date);
+CREATE INDEX ASYNC idx_goal_contributions_pending_ledger ON goal_contributions (linked_transaction_id, ledger_failed_at, last_republished_at, created_at, id); -- Sprint 6 B5 planning_events sweep (SG-36)
 
 -- 8. Exchange Rates
 CREATE INDEX ASYNC idx_exchange_rates ON exchange_rates (base_currency, quote_currency, rate_date);

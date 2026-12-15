@@ -245,13 +245,17 @@ Path `{year}/{month}` accepts padded or unpadded months (`1..=12`) and years `19
 
 ### 2.8 Savings Goals (Future Planning)
 ```http
-GET    /goals                            # List savings goals, calculated current_saved, and on-track status
-POST   /goals                            # Create new savings goal with target date, target amount, and monthly target
-GET    /goals/{id}                       # Get goal details and contribution history
-PUT    /goals/{id}                       # Update goal details
-DELETE /goals/{id}                       # Soft-delete goal
-POST   /goals/{id}/contributions         # Record a deposit/contribution toward the savings goal
+GET    /goals                                    # List non-deleted savings goals with derived progress & pace (`ViewGoals`)
+POST   /goals                                    # Create savings goal (`ManageGoals`; `201`)
+GET    /goals/{id}                               # Get goal details with derived progress & pace (`ViewGoals`)
+PUT    /goals/{id}                               # Replace editable fields / optionally cancel (`ManageGoals`)
+DELETE /goals/{id}                               # Soft-delete goal (`ManageGoals`; `204`, contributions kept)
+GET    /goals/{id}/contributions                 # Keyset-paginated contributions, newest first (`ViewGoals`; `cursor`, `limit <= 50`)
+POST   /goals/{id}/contributions                 # Record contribution (`ContributeToGoal`; `201` created, `200` replay; `Child` own/no source only)
+POST   /goals/{id}/contributions/{contribution_id}/reverse # Reverse latest non-reversed contribution (`ContributeToGoal`)
 ```
+
+Served by `planning_service` (`SG-01..36`, Sprint 6 B5). Goals store `status: "in_progress" | "achieved" | "cancelled"` (`achieved` auto-evaluated from `current_saved >= target_amount`) and compute on read: `current_saved` (sum of non-reversed contributions), `progress_percent` (2-dp half-even string, uncapped), `pace` (`"on_track" | "behind" | "no_target_date" | "achieved"`, `null` if cancelled), and `required_monthly_contribution` (2-dp money or `null`). Contributions with both `source_account_id` and `destination_account_id` (`goal.linked_account_id`) trigger an async same-currency `transfer` row in `ledger_events` and return `ledger_status: "pending" | "ledgerized" | "failed"`; bookkeeping-only contributions return `"not_applicable"`. **Errors**: `404 GOAL_NOT_FOUND` / `GOAL_CONTRIBUTION_NOT_FOUND` / `ACCOUNT_NOT_FOUND`, `409 GOAL_NOT_ACTIVE` / `GOAL_CONTRIBUTION_NOT_REVERSIBLE` / `IDEMPOTENCY_CONFLICT`, `410 ACCOUNT_DELETED`, `422 INVALID_GOAL_NAME` / `INVALID_GOAL_ICON` / `INVALID_TARGET_DATE` / `INVALID_CONTRIBUTION_NOTE` / `INVALID_HEX_COLOR` / `CURRENCY_MISMATCH` / `SAME_ACCOUNT_TRANSFER` / `NON_POSITIVE_AMOUNT` / `INVALID_PAYMENT_DATE`, `403 INSUFFICIENT_ROLE`.
 
 ### 2.9 Currency & Exchange Rates
 ```http

@@ -280,24 +280,23 @@ Monthly spending envelopes in the family's home currency (`ADR-0013`, `specs/api
 ## 7. Future Planning Context
 
 ### Responsibility
-Goal-based savings projection and tracking against family savings capacity.
+Goal-based savings tracking, contribution ledger choreography (`source_account_id` + `linked_account_id` -> `transfer`), linear pace calculation, and required monthly savings projection (`SG-01..36`, Sprint 6 B5).
 
 ### Aggregates & Entities
-- **`SavingsGoal` (Aggregate Root)**:
-  - `id: GoalId`, `family_id: FamilyId`, `name: String`
-  - `target_amount: Money`, `target_date: NaiveDate`
-  - `target_monthly_contribution: Option<Money>`
-  - `status: GoalStatus` (`OnTrack`, `Behind`, `Achieved`, `Paused`)
-  - *Note: `current_saved` is computed as `SUM(GoalContribution.amount)` where `goal_id` matches.*
+- **`SavingsGoal` (Aggregate Root, `domain::planning`)**:
+  - `id: GoalId` (UUID v4), `family_id: FamilyId`, `name: GoalName` (`1..=200` chars)
+  - `target_amount: PositiveMoney` (fixed goal currency at creation), `target_date: Option<NaiveDate>`
+  - `linked_account_id: Option<AccountId>` (must be same currency, optional), `color: Option<HexColor>`, `icon: Option<GoalIcon>`
+  - `status: GoalStatus` (`InProgress`, `Achieved`, `Cancelled` — stored; `Achieved` <=> `current_saved >= target_amount` for non-cancelled goals; `Cancelled` is terminal)
+  - `created_at: DateTime<Utc>`, `deleted_at: Option<DateTime<Utc>>`
+  - *Computed on read (`GoalProgress`)*: `current_saved` (`SUM(non-reversed GoalContribution.amount)`), `progress_percent` (2 dp half-even, uncapped), `pace: Option<GoalPace>` (`OnTrack`, `Behind`, `NoTargetDate`, `Achieved`; `None` when cancelled), `required_monthly_contribution: Option<NonNegativeMoney>`
 - **`GoalContribution` (Child Entity of SavingsGoal)**:
-  - `id: ContributionId`
-  - `goal_id: GoalId`
-  - `family_id: FamilyId`
-  - `amount: Money`
-  - `contributed_date: NaiveDate`
-  - `linked_transaction_id: Option<TransactionId>`
-  - `note: Option<String>`
-  - `idempotency_key: Uuid`
+  - `id: GoalContributionId` (UUID v7), `goal_id: GoalId`, `family_id: FamilyId`
+  - `amount: PositiveMoney`, `contributed_date: NaiveDate` (`goal.created_at.date_naive()..=today+1d`)
+  - `source_account_id: Option<AccountId>`, `destination_account_id: Option<AccountId>` (snapshot of `goal.linked_account_id` at record time)
+  - `recorded_by: MemberId`, `note: Option<ContributionNote>`, `idempotency_key: Uuid`, `created_at: DateTime<Utc>`
+  - Reversal & ledger sync: `reversed_at`, `reversed_by`, `linked_transaction_id`, `reversal_transaction_id`, `ledger_attempts`, `ledger_failed_at`; derived `ledger_status` (`not_applicable` | `pending` | `ledgerized` | `failed`)
+  - When both `source_account_id` and `destination_account_id` are set, `GoalContributionRecorded` / `GoalContributionReversed` are ledgerized as `SourcedTransaction` `transfer` / `Reversal` rows by `ledger_events` and linked back by `planning_events` (`SG-35`, `SG-36`, `LD-40..47`).
 
 ---
 
