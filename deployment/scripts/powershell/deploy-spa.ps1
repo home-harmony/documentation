@@ -1,16 +1,16 @@
-#Requires -Version 7.2
+﻿#Requires -Version 7.2
 <#
 .SYNOPSIS
   Builds the Angular SPA against the deployed stacks and publishes it (runbook §3 Step 8,
   sprint-5-fresh-deploy.md D.10). Also the routine way to ship a new SPA build (runbook §4.1B).
 .DESCRIPTION
-  Writes src/environments/environment.prod.ts from the stack outputs for the build and always
-  restores it with `git checkout` afterwards, so no AWS identifier reaches Git. The SPA's
-  callback and logout URLs are the ones the core stack was deployed with, so sign-in matches
-  Cognito. Uploads hashed assets with a 1-year immutable cache, index.html with no-cache, then
+  Writes gitignored src/environments/environment.deploy.local.ts from the stack outputs and
+  builds with --configuration=deploy, then deletes the generated file, so tracked files never
+  hold live AWS identifiers. The SPA's callback and logout URLs match the core stack.
+  Uploads hashed assets with a 1-year immutable cache, index.html with no-cache, then
   invalidates CloudFront.
 .PARAMETER SkipChecks
-  Run pnpm build only (skip pnpm lint and pnpm test, e.g. after gates.ps1).
+  Run pnpm exec ng build --configuration=deploy only (skip pnpm lint and pnpm test, e.g. after gates.ps1).
 .EXAMPLE
   ./deploy-spa.ps1
 #>
@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 $HH_NO_AUTOLOAD = $true
 . (Join-Path $PSScriptRoot 'env.ps1')
 
-Assert-HHTools 'aws', 'pnpm', 'git'
+Assert-HHTools 'aws', 'pnpm'
 Assert-HHRepos
 if (-not (Import-HHOutputs)) { Stop-HH 'AWS CLI is not signed in' }
 if (-not $API_URL) { Stop-HH "familyledger-services-$ENV has no ApiGatewayUrl output (deploy services first)" }
@@ -32,20 +32,28 @@ if (-not $callbackUrl.StartsWith("$CLOUDFRONT_URL/")) {
   Write-HHWarn "Cognito returns to $callbackUrl, not to ${CLOUDFRONT_URL}: sign-in works only from that origin (sprint-5-fresh-deploy.md 0.4)"
 }
 
-$envFile = 'src/environments/environment.prod.ts'
+function Assert-SafeTsLiteral([string]$Label, [string]$Value, [string]$Pattern) {
+  if ($Value -notmatch $Pattern) { Stop-HH "$Label contains unsafe or unexpected characters: $Value" }
+}
+
+$trimmedApiUrl = $API_URL.TrimEnd('/')
+Assert-SafeTsLiteral 'API_URL' $trimmedApiUrl '^https://[a-zA-Z0-9._:/-]+$'
+Assert-SafeTsLiteral 'COGNITO_DOMAIN' $COGNITO_DOMAIN '^https://[a-zA-Z0-9.-]+$'
+Assert-SafeTsLiteral 'CLIENT_ID' $CLIENT_ID '^[a-zA-Z0-9-]+$'
+Assert-SafeTsLiteral 'CognitoCallbackUrl' $callbackUrl '^https?://[a-zA-Z0-9.:/_-]+$'
+Assert-SafeTsLiteral 'CognitoLogoutUrl' $logoutUrl '^https?://[a-zA-Z0-9.:/_-]+$'
+
+$envFile = 'src/environments/environment.deploy.local.ts'
 Push-Location $FRONTEND_DIR
 try {
-  git diff --quiet -- $envFile
-  if ($LASTEXITCODE -ne 0) { Stop-HH "$envFile has local changes; commit or discard them first" }
-
-  Write-HHStep "Write $envFile for $ENV (restored after the build)"
+  Write-HHStep "Write gitignored $envFile for $ENV (removed after build)"
   try {
     @"
 import type { AppConfig } from '../app/core/config/models/app-config';
 
 export const environment: AppConfig = {
   production: true,
-  apiUrl: '$($API_URL.TrimEnd('/'))',
+  apiUrl: '$trimmedApiUrl',
   cognitoDomain: '$COGNITO_DOMAIN',
   cognitoClientId: '$CLIENT_ID',
   callbackUrl: '$callbackUrl',
@@ -59,10 +67,10 @@ export const environment: AppConfig = {
       Invoke-HHNative { pnpm lint } 'pnpm lint'
       Invoke-HHNative { pnpm test } 'pnpm test'
     }
-    Invoke-HHNative { pnpm build } 'pnpm build'
+    Invoke-HHNative { pnpm exec ng build --configuration=deploy } 'pnpm build (deploy)'
   } finally {
-    git checkout -- $envFile
-    Write-HHOk "$envFile restored"
+    Remove-Item -Path $envFile -Force -ErrorAction SilentlyContinue
+    Write-HHOk "$envFile removed"
   }
 
   $dist = 'dist/family-ledger-web/browser'

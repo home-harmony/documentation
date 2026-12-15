@@ -1,4 +1,4 @@
-#Requires -Version 7.2
+﻿#Requires -Version 7.2
 <#
 .SYNOPSIS
   Checks or repairs the Cognito web app client against what the core stack deployed
@@ -99,7 +99,7 @@ switch ($Action) {
       LogoutURLs                 = @($logoutUrl)
     }
     foreach ($k in $set.Keys) { $fixed | Add-Member -Force -NotePropertyName $k -NotePropertyValue $set[$k] }
-    $fixFile = Join-Path ([IO.Path]::GetTempPath()) "familyledger-client-fixed-$PID.json"
+    $fixFile = Join-Path ([IO.Path]::GetTempPath()) "familyledger-$([IO.Path]::GetRandomFileName()).json"
     try {
       $fixed | ConvertTo-Json -Depth 5 | Set-Content -Path $fixFile
       Invoke-HHNative { aws cognito-idp update-user-pool-client --cli-input-json "file://$fixFile" --region $REGION | Out-Null } 'update-user-pool-client'

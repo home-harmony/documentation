@@ -25,7 +25,8 @@ The production Cognito client enables only `ALLOW_USER_SRP_AUTH` and `ALLOW_REFR
 <summary><strong>PowerShell</strong></summary>
 
 ```powershell
-$TEST_PASS = "HomeHarmony#Dev2026"
+if ($ENV -ne "dev") { throw "Smoke test Option B only runs against ENV=dev (current: $ENV)" }
+$TEST_PASS = "Hh#" + [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(18)) + "9!"
 foreach ($u in "smoke-alice@example.com", "smoke-bob@example.com") {
   aws cognito-idp admin-create-user --user-pool-id $USER_POOL_ID --username $u --user-attributes Name=email,Value=$u Name=email_verified,Value=true --message-action SUPPRESS --region $REGION
   aws cognito-idp admin-set-user-password --user-pool-id $USER_POOL_ID --username $u --password $TEST_PASS --permanent --region $REGION
@@ -41,27 +42,29 @@ $CLIENT = (aws cognito-idp describe-user-pool-client --user-pool-id $USER_POOL_I
 $SAVED = $CLIENT | Select-Object -Property ($UPDATABLE | Where-Object { $null -ne $CLIENT.$_ })
 # Never save the admin flow: a run that stopped before its revert must not make it permanent
 $SAVED.ExplicitAuthFlows = @($SAVED.ExplicitAuthFlows | Where-Object { $_ -ne "ALLOW_ADMIN_USER_PASSWORD_AUTH" })
-$SAVED_FILE = Join-Path ([IO.Path]::GetTempPath()) "familyledger-client-saved.json"
-$ADMIN_FILE = Join-Path ([IO.Path]::GetTempPath()) "familyledger-client-admin.json"
+$SAVED_FILE = Join-Path ([IO.Path]::GetTempPath()) "fl-$([IO.Path]::GetRandomFileName()).json"
+$ADMIN_FILE = Join-Path ([IO.Path]::GetTempPath()) "fl-$([IO.Path]::GetRandomFileName()).json"
 $SAVED | ConvertTo-Json -Depth 5 | Set-Content $SAVED_FILE
 
-# Temporarily allow ADMIN_USER_PASSWORD_AUTH (only ExplicitAuthFlows changes)
+# Temporarily allow ADMIN_USER_PASSWORD_AUTH and guarantee revert on exit/error
 $ADMIN = $SAVED.PSObject.Copy()
 $ADMIN.ExplicitAuthFlows = @($SAVED.ExplicitAuthFlows) + "ALLOW_ADMIN_USER_PASSWORD_AUTH"
 $ADMIN | ConvertTo-Json -Depth 5 | Set-Content $ADMIN_FILE
-aws cognito-idp update-user-pool-client --cli-input-json "file://$ADMIN_FILE" --region $REGION
 
 function Get-IdToken($user) {
   aws cognito-idp admin-initiate-auth --user-pool-id $USER_POOL_ID --client-id $CLIENT_ID `
     --auth-flow ADMIN_USER_PASSWORD_AUTH --auth-parameters "USERNAME=$user,PASSWORD=$TEST_PASS" `
     --region $REGION --query "AuthenticationResult.IdToken" --output text
 }
-$ALICE_TOKEN = Get-IdToken "smoke-alice@example.com"
-$BOB_TOKEN   = Get-IdToken "smoke-bob@example.com"
-
-# Revert: restore the saved settings exactly
-aws cognito-idp update-user-pool-client --cli-input-json "file://$SAVED_FILE" --region $REGION
-Remove-Item $SAVED_FILE, $ADMIN_FILE
+try {
+  aws cognito-idp update-user-pool-client --cli-input-json "file://$ADMIN_FILE" --region $REGION
+  $ALICE_TOKEN = Get-IdToken "smoke-alice@example.com"
+  $BOB_TOKEN   = Get-IdToken "smoke-bob@example.com"
+} finally {
+  aws cognito-idp update-user-pool-client --cli-input-json "file://$SAVED_FILE" --region $REGION
+  Remove-Item $SAVED_FILE, $ADMIN_FILE -ErrorAction SilentlyContinue
+  Remove-Variable TEST_PASS -ErrorAction SilentlyContinue
+}
 ```
 
 </details>
@@ -70,7 +73,8 @@ Remove-Item $SAVED_FILE, $ADMIN_FILE
 <summary><strong>Bash / Zsh</strong></summary>
 
 ```bash
-TEST_PASS="HomeHarmony#Dev2026"
+[ "${ENV:-}" = "dev" ] || { echo "Smoke test Option B only runs against ENV=dev (current: ${ENV:-unset})" >&2; return 1; }
+TEST_PASS="Hh#$(openssl rand -base64 18)9!"
 for u in smoke-alice@example.com smoke-bob@example.com; do
   aws cognito-idp admin-create-user --user-pool-id "$USER_POOL_ID" --username "$u" \
     --user-attributes Name=email,Value="$u" Name=email_verified,Value=true --message-action SUPPRESS --region "$REGION"
@@ -80,6 +84,12 @@ done
 
 # Save every setting update-user-pool-client accepts, as the client has it now
 SAVED_FILE="$(mktemp)"; ADMIN_FILE="$(mktemp)"
+revert_smoke_client() {
+  [ -f "${SAVED_FILE:-}" ] && aws cognito-idp update-user-pool-client --cli-input-json "file://$SAVED_FILE" --region "$REGION" >/dev/null || true
+  rm -f "${SAVED_FILE:-}" "${ADMIN_FILE:-}"
+  unset TEST_PASS
+}
+trap revert_smoke_client EXIT INT TERM
 aws cognito-idp describe-user-pool-client --user-pool-id "$USER_POOL_ID" --client-id "$CLIENT_ID" \
   --region "$REGION" --query UserPoolClient --output json \
 | jq '{UserPoolId, ClientId, ClientName, RefreshTokenValidity, AccessTokenValidity, IdTokenValidity,
@@ -103,9 +113,9 @@ get_id_token() {
 export ALICE_TOKEN="$(get_id_token smoke-alice@example.com)"
 export BOB_TOKEN="$(get_id_token smoke-bob@example.com)"
 
-# Revert: restore the saved settings exactly
-aws cognito-idp update-user-pool-client --cli-input-json "file://$SAVED_FILE" --region "$REGION"
-rm -f "$SAVED_FILE" "$ADMIN_FILE"
+# Revert immediately and disarm trap
+revert_smoke_client
+trap - EXIT INT TERM
 ```
 
 </details>

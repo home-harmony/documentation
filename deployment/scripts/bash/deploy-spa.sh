@@ -6,10 +6,10 @@
 #
 #   --skip-checks   run pnpm build only (skip pnpm lint and pnpm test, e.g. after gates.sh)
 #
-# Writes src/environments/environment.prod.ts from the stack outputs for the build and always
-# restores it with `git checkout` afterwards, so no AWS identifier reaches Git. The SPA's
-# callback and logout URLs are the ones the core stack was deployed with, so sign-in matches
-# Cognito. Uploads hashed assets with a 1-year immutable cache, index.html with no-cache,
+# Writes src/environments/environment.deploy.local.ts (gitignored) from stack outputs and
+# builds with --configuration=deploy, then removes the generated file, so tracked files
+# never hold live AWS identifiers. The SPA's callback and logout URLs match the core stack.
+# Uploads hashed assets with a 1-year immutable cache, index.html with no-cache,
 # then invalidates CloudFront.
 set -euo pipefail
 HH_NO_AUTOLOAD=1 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/env.sh"
@@ -24,7 +24,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-hh_require aws pnpm git
+hh_require aws pnpm
 hh_require_repos
 hh_load_outputs || hh_die "AWS CLI is not signed in"
 [ -n "${API_URL:-}" ] || hh_die "familyledger-services-$ENV has no ApiGatewayUrl output (deploy services first)"
@@ -37,13 +37,23 @@ case "$callback_url" in
   *) hh_warn "Cognito returns to $callback_url, not to $CLOUDFRONT_URL: sign-in works only from that origin (sprint-5-fresh-deploy.md 0.4)" ;;
 esac
 
-env_file="src/environments/environment.prod.ts"
-cd "$FRONTEND_DIR"
-git diff --quiet -- "$env_file" || hh_die "$env_file has local changes; commit or discard them first"
-restore_env() { git -C "$FRONTEND_DIR" checkout -- "$env_file"; }
-trap restore_env EXIT
+validate_ts_literal() {
+  local label="$1" value="$2" pattern="$3"
+  [[ "$value" =~ $pattern ]] || hh_die "$label contains unsafe or unexpected characters: $value"
+}
 
-hh_step "Write $env_file for $ENV (restored after the build)"
+validate_ts_literal "API_URL" "${API_URL%/}" '^https://[a-zA-Z0-9._:/-]+$'
+validate_ts_literal "COGNITO_DOMAIN" "$COGNITO_DOMAIN" '^https://[a-zA-Z0-9.-]+$'
+validate_ts_literal "CLIENT_ID" "$CLIENT_ID" '^[a-zA-Z0-9-]+$'
+validate_ts_literal "CognitoCallbackUrl" "$callback_url" '^https?://[a-zA-Z0-9.:/_-]+$'
+validate_ts_literal "CognitoLogoutUrl" "$logout_url" '^https?://[a-zA-Z0-9.:/_-]+$'
+
+env_file="src/environments/environment.deploy.local.ts"
+cd "$FRONTEND_DIR"
+cleanup_env() { rm -f "$FRONTEND_DIR/$env_file"; }
+trap cleanup_env EXIT
+
+hh_step "Write gitignored $env_file for $ENV (removed after build)"
 cat > "$env_file" <<EOF
 import type { AppConfig } from '../app/core/config/models/app-config';
 
@@ -63,11 +73,11 @@ if ! $skip_checks; then
   pnpm lint
   pnpm test
 fi
-pnpm build
+pnpm exec ng build --configuration=deploy
 dist="dist/family-ledger-web/browser"
 [ -f "$dist/index.html" ] || hh_die "build output $dist/index.html not found"
-restore_env
-hh_ok "$env_file restored"
+cleanup_env
+hh_ok "$env_file removed"
 
 hh_step "Upload to s3://$SPA_BUCKET"
 aws s3 sync "$dist" "s3://$SPA_BUCKET" --region "$REGION" --delete --exclude "index.html" \

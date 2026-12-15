@@ -368,7 +368,7 @@ Set-Location $SAM_DIR
 # 2. Validate the CloudFormation/SAM template
 sam validate -t template.yaml --lint
 
-# 3. Deploy familyledger-core-dev (optionally pass GoogleClientId / GoogleClientSecret via parameter-overrides)
+# 3. Deploy familyledger-core-dev (for Google IdP, store client_secret in Secrets Manager familyledger/{env}/google-oauth and pass GoogleClientId=...)
 sam deploy `
   --template-file template.yaml `
   --config-file samconfig.toml `
@@ -485,16 +485,18 @@ rm -f target/migrate-response.json
 
 ---
 
-### Step 5: Bootstrap Least-Privilege Aurora DSQL Role (`familyledger_app`)
+### Step 5: Bootstrap Least-Privilege Aurora DSQL Roles (`familyledger_app` & `familyledger_fx_writer`)
 
-Service Lambdas assume `FamilyLedgerServiceRole` (`dsql:DbConnect` only, no `dsql:DbConnectAdmin`), so they cannot connect as `"admin"`. Connect once as `admin` after tables exist and create/bind the `familyledger_app` role (`DELETE` is omitted to enforce soft-deletes at the DB layer):
+Runtime Lambdas assume either `FamilyLedgerServiceRole` (HTTP APIs) or `FamilyLedgerWorkerRole` (SQS/Scheduler workers), both mapped to `familyledger_app` (`dsql:DbConnect` only). The internet-facing `exchange_rate_fetcher` assumes `FamilyLedgerFxFetcherRole`, mapped to `familyledger_fx_writer` with `SELECT, INSERT` on `exchange_rates` only. Connect once as `admin` (`--expires-in 300`) after tables exist and create/bind both roles (`DELETE` is omitted to enforce soft-deletes at the DB layer):
 
 ```powershell
 $SERVICE_ROLE_ARN = "arn:aws:iam::${ACCOUNT_ID}:role/familyledger-service-role-$ENV"
-$env:PGPASSWORD = (aws dsql generate-db-connect-admin-auth-token --region $REGION --hostname $DSQL_ENDPOINT --expires-in 3600)
+$WORKER_ROLE_ARN  = "arn:aws:iam::${ACCOUNT_ID}:role/familyledger-worker-role-$ENV"
+$FX_ROLE_ARN      = "arn:aws:iam::${ACCOUNT_ID}:role/familyledger-fx-fetcher-role-$ENV"
+$env:PGPASSWORD = (aws dsql generate-db-connect-admin-auth-token --region $REGION --hostname $DSQL_ENDPOINT --expires-in 300)
 $env:PGSSLMODE = "require"
 
-$SERVICE_ROLE_ARN
+$SERVICE_ROLE_ARN; $WORKER_ROLE_ARN; $FX_ROLE_ARN
 
 # Connect via native psql (or use Docker: docker run --rm -it -e PGPASSWORD=$env:PGPASSWORD -e PGSSLMODE=require postgres:16-alpine psql --host $DSQL_ENDPOINT --username admin --dbname postgres)
 psql --host $DSQL_ENDPOINT --username admin --dbname postgres
@@ -505,10 +507,14 @@ psql --host $DSQL_ENDPOINT --username admin --dbname postgres
 
 ```bash
 SERVICE_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/familyledger-service-role-${ENV}"
-export PGPASSWORD="$(aws dsql generate-db-connect-admin-auth-token --region "$REGION" --hostname "$DSQL_ENDPOINT" --expires-in 3600)"
+WORKER_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/familyledger-worker-role-${ENV}"
+FX_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/familyledger-fx-fetcher-role-${ENV}"
+export PGPASSWORD="$(aws dsql generate-db-connect-admin-auth-token --region "$REGION" --hostname "$DSQL_ENDPOINT" --expires-in 300)"
 export PGSSLMODE=require
 
 echo "$SERVICE_ROLE_ARN"
+echo "$WORKER_ROLE_ARN"
+echo "$FX_ROLE_ARN"
 
 # Native psql:
 psql --host "$DSQL_ENDPOINT" --username admin --dbname postgres
@@ -518,28 +524,35 @@ psql --host "$DSQL_ENDPOINT" --username admin --dbname postgres
 
 </details>
 
-Execute **each SQL statement individually** (1 DDL/auth statement per transaction in autocommit mode — replace `<SERVICE_ROLE_ARN>` with the ARN printed above):
+Execute **each SQL statement individually** (1 DDL/auth statement per transaction in autocommit mode — replace `<SERVICE_ROLE_ARN>`, `<WORKER_ROLE_ARN>`, `<FX_ROLE_ARN>` with the ARNs printed above):
 
 ```sql
 CREATE ROLE familyledger_app WITH LOGIN;
 ```
 ```sql
+CREATE ROLE familyledger_fx_writer WITH LOGIN;
+```
+```sql
 AWS IAM GRANT familyledger_app TO '<SERVICE_ROLE_ARN>';
+```
+```sql
+AWS IAM GRANT familyledger_app TO '<WORKER_ROLE_ARN>';
+```
+```sql
+AWS IAM GRANT familyledger_fx_writer TO '<FX_ROLE_ARN>';
 ```
 ```sql
 -- Aurora DSQL grants USAGE on `public` by default and rejects explicit `GRANT USAGE ON SCHEMA public` ("feature not supported on system entity").
 
--- Append-only tables (SELECT + INSERT only; no UPDATE/DELETE)
--- exchange_rates: written insert-only by exchange_rate_fetcher (ON CONFLICT DO NOTHING, Sprint 5 B3)
-GRANT SELECT, INSERT ON TABLE
-  exchange_rates,
-  debt_repayment_plans,
-  recurring_payment_records,
-  goal_contributions
-TO familyledger_app;
+-- Read-only exchange_rates for HTTP/workers; SELECT + INSERT isolated to familyledger_fx_writer
+GRANT SELECT ON TABLE exchange_rates TO familyledger_app;
+GRANT SELECT, INSERT ON TABLE exchange_rates TO familyledger_fx_writer;
 
--- Mutable / soft-deletable domain tables & idempotent snapshot upserts (never grant privileges on _sqlx_migrations)
--- Note: account_balance_snapshots requires UPDATE for INSERT ... ON CONFLICT (account_id, year_month) DO UPDATE (Sprint 3 Slice B5).
+-- Append-only tables for familyledger_app (SELECT + INSERT only; no UPDATE/DELETE)
+GRANT SELECT, INSERT ON TABLE debt_repayment_plans TO familyledger_app;
+
+-- Mutable / soft-deletable domain tables & idempotent snapshot/choreography upserts (never grant privileges on _sqlx_migrations)
+-- Note: recurring_payment_records and goal_contributions receive ledger IDs/reversals via UPDATE since Sprint 6 B0.
 GRANT SELECT, INSERT, UPDATE ON TABLE
   family_families,
   family_members,
@@ -552,9 +565,11 @@ GRANT SELECT, INSERT, UPDATE ON TABLE
   debt_loans,
   debt_loan_payments,
   recurring_payments,
+  recurring_payment_records,
   budget_monthly_budgets,
   budget_envelopes,
-  planning_savings_goals
+  planning_savings_goals,
+  goal_contributions
 TO familyledger_app;
 ```
 ```sql
@@ -660,7 +675,9 @@ CLOUDFRONT_URL=$CLOUDFRONT_URL
 
 DSQL_CLUSTER_ID=$DSQL_ID
 DSQL_ENDPOINT=$DSQL_ENDPOINT
-DATABASE_URL=postgres://admin@${DSQL_ENDPOINT}:5432/postgres?sslmode=require
+DSQL_USER=familyledger_app
+# admin is only for migrate_runner and Step 5 grants bootstrap:
+DATABASE_URL=postgres://familyledger_app@${DSQL_ENDPOINT}:5432/postgres?sslmode=require
 
 EVENT_BUS_NAME=$EVENT_BUS_NAME
 "@ | Set-Content -Path $ENV_FILE -Encoding utf8
@@ -697,7 +714,9 @@ CLOUDFRONT_URL=$CLOUDFRONT_URL
 
 DSQL_CLUSTER_ID=$DSQL_ID
 DSQL_ENDPOINT=$DSQL_ENDPOINT
-DATABASE_URL=postgres://admin@${DSQL_ENDPOINT}:5432/postgres?sslmode=require
+DSQL_USER=familyledger_app
+# admin is only for migrate_runner and Step 5 grants bootstrap:
+DATABASE_URL=postgres://familyledger_app@${DSQL_ENDPOINT}:5432/postgres?sslmode=require
 
 EVENT_BUS_NAME=$EVENT_BUS_NAME
 EOF
@@ -725,7 +744,7 @@ $COGNITO_DOMAIN = "https://familyledger-$ENV-$ACCOUNT_ID.auth.$REGION.amazoncogn
 $SPA_BUCKET = "familyledger-spa-$ENV-$ACCOUNT_ID"
 $DIST_ID = aws cloudformation list-stack-resources --stack-name "familyledger-core-$ENV" --region $REGION --query "StackResourceSummaries[?LogicalResourceId=='FamilyLedgerCdn'].PhysicalResourceId" --output text
 
-# 1. Generate production environment config (from Step 7 outputs)
+# 1. Generate gitignored local deploy environment config (from Step 7 outputs)
 Set-Location $FRONTEND_DIR
 @"
 import type { AppConfig } from '../app/core/config/models/app-config';
@@ -738,13 +757,14 @@ export const environment: AppConfig = {
   callbackUrl: '$CLOUDFRONT_URL/auth/callback',
   logoutUrl: '$CLOUDFRONT_URL/auth/logout',
 };
-"@ | Set-Content -Path "src/environments/environment.prod.ts" -Encoding utf8
+"@ | Set-Content -Path "src/environments/environment.deploy.local.ts" -Encoding utf8
 
-# 2. Install, verify lint/tests, and build production bundle (dist/family-ledger-web/browser)
+# 2. Install, verify lint/tests, and build deploy bundle (dist/family-ledger-web/browser)
 pnpm install --frozen-lockfile
 pnpm lint
 pnpm test
-pnpm build
+pnpm exec ng build --configuration=deploy
+Remove-Item "src/environments/environment.deploy.local.ts" -Force -ErrorAction SilentlyContinue
 
 # 3. Upload hashed static assets with 1-year immutable cache control
 aws s3 sync "dist/family-ledger-web/browser" "s3://$SPA_BUCKET" `
@@ -759,9 +779,8 @@ aws s3 cp "dist/family-ledger-web/browser/index.html" "s3://$SPA_BUCKET/index.ht
   --content-type "text/html; charset=utf-8" `
   --cache-control "no-cache,no-store,must-revalidate"
 
-# 5. Invalidate CloudFront edge distribution & restore placeholder env file in git working tree
+# 5. Invalidate CloudFront edge distribution
 aws cloudfront create-invalidation --distribution-id $DIST_ID --paths "/*"
-git checkout -- src/environments/environment.prod.ts
 ```
 
 <details>
@@ -772,9 +791,9 @@ export COGNITO_DOMAIN="https://familyledger-${ENV}-${ACCOUNT_ID}.auth.${REGION}.
 export SPA_BUCKET="familyledger-spa-${ENV}-${ACCOUNT_ID}"
 export DIST_ID="$(aws cloudformation list-stack-resources --stack-name "familyledger-core-$ENV" --region "$REGION" --query "StackResourceSummaries[?LogicalResourceId=='FamilyLedgerCdn'].PhysicalResourceId" --output text)"
 
-# 1. Generate production environment config (from Step 7 outputs)
+# 1. Generate gitignored local deploy environment config (from Step 7 outputs)
 cd "$FRONTEND_DIR"
-cat > src/environments/environment.prod.ts <<EOF
+cat > src/environments/environment.deploy.local.ts <<EOF
 import type { AppConfig } from '../app/core/config/models/app-config';
 
 export const environment: AppConfig = {
@@ -787,11 +806,12 @@ export const environment: AppConfig = {
 };
 EOF
 
-# 2. Install, verify lint/tests, and build the production bundle
+# 2. Install, verify lint/tests, and build the deploy bundle
 pnpm install --frozen-lockfile
 pnpm lint
 pnpm test
-pnpm build
+pnpm exec ng build --configuration=deploy
+rm -f src/environments/environment.deploy.local.ts
 
 # 3. Upload hashed static assets with 1-year immutable cache control
 aws s3 sync "dist/family-ledger-web/browser" "s3://$SPA_BUCKET" \
@@ -806,9 +826,8 @@ aws s3 cp "dist/family-ledger-web/browser/index.html" "s3://$SPA_BUCKET/index.ht
   --content-type "text/html; charset=utf-8" \
   --cache-control "no-cache,no-store,must-revalidate"
 
-# 5. Invalidate CloudFront & restore the placeholder env file in the git working tree
+# 5. Invalidate CloudFront
 aws cloudfront create-invalidation --distribution-id "$DIST_ID" --paths "/*"
-git checkout -- src/environments/environment.prod.ts
 ```
 
 </details>

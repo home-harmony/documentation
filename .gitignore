@@ -1,5 +1,11 @@
 # Local AI scratch & tokens
 .ai/local/
 
+# Local environment & AWS resource notes (never commit)
+.env
+.env.*
+!.env.example
+.aws-resources.md
+
 # macOS
 .DS_Store

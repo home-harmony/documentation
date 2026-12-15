@@ -40,11 +40,11 @@ export EXPECTED_TESTS_IGNORED="${EXPECTED_TESTS_IGNORED:-68}"
 export EXPECTED_PG_PASSED="${EXPECTED_PG_PASSED:-68}"
 export COVERAGE_THRESHOLD="${COVERAGE_THRESHOLD:-95}"
 
-# The 11 Lambda packages (13 binaries: ledger_service also builds ledger_events,
-# debt_planner_service also builds debt_events). recurring_service, budget_service and
-# planning_service are Sprint 6 (B0 skeletons answering 501 until their slices land).
+# The 11 Lambda packages (14 binaries: ledger_service also builds ledger_events,
+# debt_planner_service also builds debt_events, recurring_service also builds recurring_events).
+# budget_service (B3+B4) & recurring_service (B1) are implemented; planning_service is Sprint 6 B5.
 HH_LAMBDA_PACKAGES="migrate_runner cognito_pre_signup family_service accounts_service ledger_service debt_planner_service snapshot_worker exchange_rate_fetcher recurring_service budget_service planning_service"
-HH_LAMBDA_BINARIES="accounts_service budget_service cognito_pre_signup debt_events debt_planner_service exchange_rate_fetcher family_service ledger_events ledger_service migrate_runner planning_service recurring_service snapshot_worker"
+HH_LAMBDA_BINARIES="accounts_service budget_service cognito_pre_signup debt_events debt_planner_service exchange_rate_fetcher family_service ledger_events ledger_service migrate_runner planning_service recurring_events recurring_service snapshot_worker"
 
 # ── Output ──────────────────────────────────────────────────────────────────────────────
 hh_step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
@@ -151,10 +151,11 @@ hh_load_outputs() {  # sets the stack-derived variables for the stacks that exis
 }
 
 hh_show_session() {
-  local v
+  local v val
   for v in WORKSPACE REGION ENV ACCOUNT_ID DSQL_ID DSQL_ENDPOINT USER_POOL_ID CLIENT_ID CLOUDFRONT_URL API_URL \
            EVENT_BUS_NAME SPA_BUCKET DIST_ID; do
-    eval "printf '    %-15s %s\n' \"$v\" \"\${$v:-<not deployed>}\""
+    val="$(printenv "$v" 2>/dev/null || true)"
+    printf '    %-15s %s\n' "$v" "${val:-<not deployed>}"
   done
 }
 

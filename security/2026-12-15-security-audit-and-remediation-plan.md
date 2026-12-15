@@ -132,17 +132,12 @@ Although scrubbed from `HEAD` (noted in `backend/infrastructure/sam/README.md` L
 
 ## 4. Phased Remediation Plan
 
-| Phase | Findings | Door Type | Requires Live AWS / Force-Push? |
-| :--- | :--- | :--- | :--- |
-| **Phase 1 — App & Auth Security Fixes** | `HIGH-3`, `MED-7`, `LOW-5` | Two-Way Door | No (local Rust + Vitest tests) |
-| **Phase 2 — Ignore Files, SAM Hardening & IAM/DSQL Isolation** | `HIGH-2`, `MED-1`, `MED-2`, `MED-3`, `MED-4`, `LOW-1` | Two-Way Door (templates) / Deploy-time | `sam validate --lint` locally; live deploy later |
-| **Phase 3 — Deployment Scripts & Runbook Hardening** | `MED-5`, `MED-6`, `LOW-2`, `LOW-3`, `LOW-4` | Two-Way Door | No (script lint/dry-run locally) |
-| **Phase 4 — Git History Scrub (Pre-Public Gate)** | `HIGH-1` | **One-Way Door** | **Yes** (`git-filter-repo` + force-push + re-clone) |
-
-### Open Human Decisions Before Execution
-1. **`HIGH-2` scope**: Isolate `exchange_rate_fetcher` (`familyledger_fx_writer`) + separate SQS worker role (recommended), or split every HTTP microservice into its own DSQL role too?
-2. **`MED-2` (`GoogleClientSecret`)**: Migrate `template.yaml` to a Secrets Manager dynamic reference now, or defer until Google IdP is actively configured?
-3. **`HIGH-1` timing**: Execute Phases 1–3 now and schedule Phase 4 (`git-filter-repo`) as a dedicated pre-public-release task?
+| Phase | Findings | Door Type | Status | Requires Live AWS / Force-Push? |
+| :--- | :--- | :--- | :--- | :--- |
+| **Phase 1 — App & Auth Security Fixes** | `HIGH-3`, `MED-7`, `LOW-5` | Two-Way Door | **Implemented** | No (verified via local Rust + Vitest suites) |
+| **Phase 2 — Ignore Files, SAM Hardening & IAM/DSQL Isolation** | `HIGH-2`, `MED-1`, `MED-2`, `MED-3`, `MED-4`, `LOW-1` | Two-Way Door (templates) / Deploy-time | **Implemented** | `sam validate --lint` verified locally; live deploy later |
+| **Phase 3 — Deployment Scripts & Runbook Hardening** | `MED-5`, `MED-6`, `LOW-2`, `LOW-3`, `LOW-4` | Two-Way Door | **Implemented** | No (script parser & build checks passed locally) |
+| **Phase 4 — Git History Scrub (Pre-Public Gate)** | `HIGH-1` | **One-Way Door** | **Pending manual execution** | **Yes** (`git-filter-repo` + force-push + re-clone) |
 
 ---
 

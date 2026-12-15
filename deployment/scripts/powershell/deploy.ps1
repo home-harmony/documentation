@@ -1,4 +1,4 @@
-#Requires -Version 7.2
+﻿#Requires -Version 7.2
 <#
 .SYNOPSIS
   Deploys FamilyLedger to AWS from zero, or resumes a deploy (sprint-5-fresh-deploy.md Part D,
@@ -11,15 +11,16 @@
               points the Cognito callback and logout URLs at the CloudFront URL
     data      deploy familyledger-data-{env}
     migrate   invoke familyledger-migrate-{env}; expects $EXPECTED_MIGRATIONS (46) applied
-    grants    create the familyledger_app database role, map it to the service role, grant tables
+    grants    create familyledger_app + familyledger_fx_writer DB roles, map IAM roles, grant tables
     services  deploy familyledger-services-{env}
     outputs   load the stack outputs, write backend/.env.{env}, check the API answers 401
-    checks    wiring checks: 4 schedules, fetcher retries + DLQ, 3 alarms, 3 queue mappings
+    checks    wiring checks: 5 schedules, fetcher retries + DLQ, 3 alarms, 4 queue mappings
     fetch     first exchange-rate fetch, then a second one that must insert nothing
     spa       deploy-spa.ps1 (build, upload to S3, invalidate CloudFront)
 
-  Extra core parameters (e.g. the Google IdP) can be passed in $env:CORE_EXTRA_PARAMS, e.g.
-  "GoogleClientId=... GoogleClientSecret=...". The cluster identifier is passed with
+  Extra core parameters (e.g. the Google IdP client ID; client_secret is resolved from
+  Secrets Manager familyledger/{env}/google-oauth) can be passed in $env:CORE_EXTRA_PARAMS, e.g.
+  "GoogleClientId=...". The cluster identifier is passed with
   --parameter-overrides and never written to samconfig.
 .PARAMETER DsqlId
   Use this cluster (default: the data stack's, or the one tagged Project=FamilyLedger,
@@ -50,6 +51,9 @@ $HH_NO_AUTOLOAD = $true
 . (Join-Path $PSScriptRoot 'env.ps1')
 
 $Steps = 'build', 'cluster', 'core', 'data', 'migrate', 'grants', 'services', 'outputs', 'checks', 'fetch', 'spa'
+if ($Callback -eq 'localhost' -and $ENV -ne 'dev') {
+  Stop-HH "-Callback localhost is allowed only when ENV=dev (ENV is '$ENV')"
+}
 Assert-HHTools 'aws', 'sam'
 Assert-HHRepos
 if (-not (Get-HHAccountId)) { Stop-HH 'AWS CLI is not signed in' }
@@ -121,7 +125,7 @@ function Step-build {
   foreach ($bin in $HH_LAMBDA_BINARIES) {
     if (-not (Test-Path (Join-Path $target "lambda/$bin/bootstrap"))) { Stop-HH "missing target/lambda/$bin/bootstrap" }
   }
-  Write-HHOk '10 binaries in target/lambda/'
+  Write-HHOk '14 binaries in target/lambda/'
   Push-Location $SAM_DIR
   try {
     foreach ($t in 'template.yaml', 'data-stream-template.yaml', 'services-template.yaml') {
@@ -157,7 +161,10 @@ function Step-cluster {
 function Step-core {
   if (-not (Test-Path (Join-Path $target 'lambda/cognito_pre_signup/bootstrap'))) { Build-Package 'cognito_pre_signup' }
   $base = if ($Callback -eq 'cloudfront') { Get-HHCfnOutput "familyledger-core-$ENV" 'CloudFrontUrl' } else { '' }
-  if (-not $base) { $base = 'http://localhost:4200' }
+  if (-not $base) {
+    if ($ENV -eq 'dev') { $base = 'http://localhost:4200' }
+    else { Stop-HH "CloudFrontUrl missing in ${ENV}: first-pass localhost callback is disallowed outside dev" }
+  }
   Write-HHInfo "Cognito callback base: $base"
   Invoke-SamDeploy 'core' 'template.yaml' 'samconfig.toml' (Get-CoreOverrides $base)
   if ($Callback -eq 'cloudfront' -and $base -eq 'http://localhost:4200') {
@@ -194,42 +201,60 @@ function Step-migrate {
   Stop-HH "migrate_runner failed 3 times: aws logs tail /aws/lambda/familyledger-migrate-$ENV --since 15m --region $REGION"
 }
 
+function Ensure-DsqlRole([string]$PgRole) {
+  if ((Invoke-Sql @('-tAc', "SELECT 1 FROM pg_roles WHERE rolname = '$PgRole'")) -match '^1$') {
+    Write-HHInfo "role $PgRole exists"
+  } else {
+    Invoke-Sql @('-c', "CREATE ROLE $PgRole WITH LOGIN;") | Out-Null
+    Write-HHOk "role $PgRole created"
+  }
+}
+
+function Ensure-IamMapping([string]$PgRole, [string]$IamArn) {
+  if ((Invoke-Sql @('-tAc', 'SELECT * FROM sys.iam_pg_role_mappings')) -join "`n" -like "*$IamArn*") {
+    Write-HHInfo "$PgRole is already mapped to $IamArn"
+  } else {
+    Invoke-Sql @('-c', "AWS IAM GRANT $PgRole TO '$IamArn';") | Out-Null
+    Write-HHOk "$PgRole mapped to $IamArn"
+  }
+}
+
 function Step-grants {
   Assert-Dsql
-  $roleArn = "arn:aws:iam::$($ACCOUNT_ID):role/familyledger-service-role-$ENV"
+  $serviceRoleArn = "arn:aws:iam::$($ACCOUNT_ID):role/familyledger-service-role-$ENV"
+  $workerRoleArn = "arn:aws:iam::$($ACCOUNT_ID):role/familyledger-worker-role-$ENV"
+  $fxRoleArn = "arn:aws:iam::$($ACCOUNT_ID):role/familyledger-fx-fetcher-role-$ENV"
   $hasPsql = [bool](Get-Command psql -ErrorAction SilentlyContinue)
   if (-not $hasPsql) {
     docker info *> $null
     if ($LASTEXITCODE -ne 0) { Stop-HH 'needs psql or a running Docker' }
   }
-  # A 1-hour admin token, only in this process; removed in finally.
+  # A 5-minute admin token, only in this process; removed in finally.
   $env:PGPASSWORD = (Invoke-HHNative { aws dsql generate-db-connect-admin-auth-token --region $REGION `
-        --hostname $global:DSQL_ENDPOINT --expires-in 3600 } 'generate-db-connect-admin-auth-token').Trim()
+        --hostname $global:DSQL_ENDPOINT --expires-in 300 } 'generate-db-connect-admin-auth-token').Trim()
   $oldSslMode = $env:PGSSLMODE   # pwsh scripts share the session's environment: restored in finally
   $env:PGSSLMODE = 'require'
   try {
     # One statement per call: Aurora DSQL runs each DDL / auth statement in its own transaction.
-    if ((Invoke-Sql @('-tAc', "SELECT 1 FROM pg_roles WHERE rolname = 'familyledger_app'")) -match '^1$') {
-      Write-HHInfo 'role familyledger_app exists'
-    } else {
-      Invoke-Sql @('-c', 'CREATE ROLE familyledger_app WITH LOGIN;') | Out-Null
-      Write-HHOk 'role familyledger_app created'
-    }
-    if ((Invoke-Sql @('-tAc', 'SELECT * FROM sys.iam_pg_role_mappings')) -join "`n" -like "*$roleArn*") {
-      Write-HHInfo "familyledger_app is already mapped to $roleArn"
-    } else {
-      Invoke-Sql @('-c', "AWS IAM GRANT familyledger_app TO '$roleArn';") | Out-Null
-      Write-HHOk 'familyledger_app mapped to the service role'
-    }
-    # Append-only tables: SELECT + INSERT (exchange_rates is written by exchange_rate_fetcher).
-    Invoke-Sql @('-c', 'GRANT SELECT, INSERT ON TABLE exchange_rates, debt_repayment_plans TO familyledger_app;') | Out-Null
+    Ensure-DsqlRole 'familyledger_app'
+    Ensure-DsqlRole 'familyledger_fx_writer'
+    Ensure-IamMapping 'familyledger_app' $serviceRoleArn
+    Ensure-IamMapping 'familyledger_app' $workerRoleArn
+    Ensure-IamMapping 'familyledger_fx_writer' $fxRoleArn
+
+    # exchange_rates: read-only for HTTP/workers; SELECT+INSERT only for dedicated exchange_rate_fetcher role.
+    Invoke-Sql @('-c', 'REVOKE INSERT, UPDATE, DELETE ON TABLE exchange_rates FROM familyledger_app;') | Out-Null
+    Invoke-Sql @('-c', 'GRANT SELECT ON TABLE exchange_rates TO familyledger_app;') | Out-Null
+    Invoke-Sql @('-c', 'GRANT SELECT, INSERT ON TABLE exchange_rates TO familyledger_fx_writer;') | Out-Null
+    # Append-only tables: SELECT + INSERT.
+    Invoke-Sql @('-c', 'GRANT SELECT, INSERT ON TABLE debt_repayment_plans TO familyledger_app;') | Out-Null
     # Mutable / soft-deletable tables (never _sqlx_migrations); no DELETE: soft deletes only.
-    # recurring_payment_records and goal_contributions take ledger ids, reversals and sweep
-    # bookkeeping as UPDATEs since Sprint 6 B0 (like debt_loan_payments).
     Invoke-Sql @('-c', 'GRANT SELECT, INSERT, UPDATE ON TABLE family_families, family_members, family_invite_tokens, payment_accounts, account_balance_snapshots, ledger_categories, ledger_transactions, debt_loan_kinds, debt_loans, debt_loan_payments, recurring_payments, recurring_payment_records, budget_monthly_budgets, budget_envelopes, planning_savings_goals, goal_contributions TO familyledger_app;') | Out-Null
     Invoke-Sql @('-c', 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES TO familyledger_app;') | Out-Null
-    if (-not ((Invoke-Sql @('-tAc', 'SELECT * FROM sys.iam_pg_role_mappings')) -join "`n" -like "*$roleArn*")) {
-      Stop-HH "the IAM mapping of familyledger_app to $roleArn is missing"
+
+    $mappings = (Invoke-Sql @('-tAc', 'SELECT * FROM sys.iam_pg_role_mappings')) -join "`n"
+    foreach ($expectedArn in $serviceRoleArn, $workerRoleArn, $fxRoleArn) {
+      if ($mappings -notlike "*$expectedArn*") { Stop-HH "the IAM mapping for $expectedArn is missing" }
     }
     Write-HHOk 'grants applied'
   } finally {
@@ -262,7 +287,9 @@ CLOUDFRONT_URL=$CLOUDFRONT_URL
 
 DSQL_CLUSTER_ID=$DSQL_ID
 DSQL_ENDPOINT=$DSQL_ENDPOINT
-DATABASE_URL=postgres://admin@$($DSQL_ENDPOINT):5432/postgres?sslmode=require
+DSQL_USER=familyledger_app
+# admin is only for migrate_runner and Step 5 grants bootstrap:
+DATABASE_URL=postgres://familyledger_app@$($DSQL_ENDPOINT):5432/postgres?sslmode=require
 
 EVENT_BUS_NAME=$EVENT_BUS_NAME
 "@ | Set-Content -Path $envFile -Encoding utf8
@@ -276,7 +303,7 @@ EVENT_BUS_NAME=$EVENT_BUS_NAME
 
 function Step-checks {
   $failures = 0
-  foreach ($name in 'debt-sweep', 'snapshot-sweep', 'snapshot-month-close', 'exchange-rate-fetch') {
+  foreach ($name in 'debt-sweep', 'recurring-sweep', 'snapshot-sweep', 'snapshot-month-close', 'exchange-rate-fetch') {
     $state = aws scheduler get-schedule --name "familyledger-$name-$ENV" --region $REGION --query State --output text 2>$null
     if ($LASTEXITCODE -ne 0) { $state = 'MISSING' }
     if ($state -eq 'ENABLED') { Write-HHOk "schedule familyledger-$name-$ENV ENABLED" }
@@ -296,7 +323,7 @@ function Step-checks {
       --query 'length(MetricAlarms)' --output text)
   if ($count -eq 3) { Write-HHOk '3 exchange-rate alarms' } else { Write-HHErr "$count exchange-rate alarms (expected 3)"; $failures++ }
 
-  foreach ($name in 'ledger-events', 'debt-events', 'snapshot-worker') {
+  foreach ($name in 'ledger-events', 'debt-events', 'recurring-events', 'snapshot-worker') {
     $state = aws lambda list-event-source-mappings --function-name "familyledger-$name-$ENV" --region $REGION `
       --query 'EventSourceMappings[0].State' --output text
     if ($state -eq 'Enabled') { Write-HHOk "queue mapping of familyledger-$name-$ENV Enabled" }

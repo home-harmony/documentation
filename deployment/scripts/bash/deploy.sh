@@ -12,10 +12,10 @@
 #             points the Cognito callback and logout URLs at the CloudFront URL
 #   data      deploy familyledger-data-{env}
 #   migrate   invoke familyledger-migrate-{env}; expects EXPECTED_MIGRATIONS (46) applied
-#   grants    create the familyledger_app database role, map it to the service role, grant tables
+#   grants    create familyledger_app + familyledger_fx_writer DB roles, map IAM roles, grant tables
 #   services  deploy familyledger-services-{env}
 #   outputs   load the stack outputs, write backend/.env.{env}, check the API answers 401
-#   checks    wiring checks: 4 schedules, fetcher retries + DLQ, 3 alarms, 3 queue mappings
+#   checks    wiring checks: 5 schedules, fetcher retries + DLQ, 3 alarms, 4 queue mappings
 #   fetch     first exchange-rate fetch, then a second one that must insert nothing
 #   spa       deploy-spa.sh (build, upload to S3, invalidate CloudFront)
 #
@@ -24,8 +24,9 @@
 #   --yes              deploy change sets without asking (default: sam asks for each stack)
 #   --skip-spa-checks  pnpm build only, without lint and test (gates.sh ran them)
 #
-# Extra core parameters (e.g. the Google IdP) can be passed in CORE_EXTRA_PARAMS, for example
-#   CORE_EXTRA_PARAMS="GoogleClientId=... GoogleClientSecret=..." deploy.sh --only core
+# Extra core parameters (e.g. the Google IdP client ID; client_secret is resolved from
+# Secrets Manager familyledger/{env}/google-oauth) can be passed in CORE_EXTRA_PARAMS:
+#   CORE_EXTRA_PARAMS="GoogleClientId=..." deploy.sh --only core
 # The cluster identifier is passed with --parameter-overrides and never written to samconfig.
 set -euo pipefail
 HH_NO_AUTOLOAD=1 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/env.sh"
@@ -46,6 +47,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 case "$callback" in cloudfront|localhost) ;; *) hh_die "--callback must be cloudfront or localhost" ;; esac
+if [ "$callback" = "localhost" ] && [ "$ENV" != "dev" ]; then
+  hh_die "--callback localhost is allowed only when ENV=dev (ENV is '$ENV')"
+fi
 for s in $from $only; do
   case " $STEPS " in *" $s "*) ;; *) hh_die "unknown step '$s' (steps: $STEPS)" ;; esac
 done
@@ -96,7 +100,7 @@ step_build() {
   for bin in $HH_LAMBDA_BINARIES; do
     [ -f "target/lambda/$bin/bootstrap" ] || hh_die "missing target/lambda/$bin/bootstrap"
   done
-  hh_ok "10 binaries in target/lambda/"
+  hh_ok "14 binaries in target/lambda/"
   cd "$SAM_DIR"
   for t in template.yaml data-stream-template.yaml services-template.yaml; do
     sam validate -t "$t" --lint --region "$REGION"
@@ -141,7 +145,13 @@ step_core() {
     (cd "$BACKEND_DIR" && cargo lambda build --release --arm64 --package cognito_pre_signup)
   fi
   [ "$callback" = cloudfront ] && base="$(hh_cfn_output "familyledger-core-$ENV" CloudFrontUrl)"
-  [ -n "$base" ] || base="http://localhost:4200"
+  if [ -z "$base" ]; then
+    if [ "$ENV" = "dev" ]; then
+      base="http://localhost:4200"
+    else
+      hh_die "CloudFrontUrl missing in $ENV: first-pass localhost callback is disallowed outside dev; pass explicit CognitoCallbackUrl/CognitoLogoutUrl"
+    fi
+  fi
   hh_info "Cognito callback base: $base"
   sam_deploy core template.yaml samconfig.toml "$(core_overrides "$base")"
   if [ "$callback" = cloudfront ] && [ "$base" = "http://localhost:4200" ]; then
@@ -184,37 +194,57 @@ step_migrate() {
   hh_die "migrate_runner failed 3 times: aws logs tail /aws/lambda/familyledger-migrate-$ENV --since 15m --region $REGION"
 }
 
+ensure_dsql_role() {  # ensure_dsql_role <pg_role>
+  local pg_role="$1"
+  if [ "$(run_sql -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$pg_role'")" = "1" ]; then
+    hh_info "role $pg_role exists"
+  else
+    run_sql -c "CREATE ROLE $pg_role WITH LOGIN;"
+    hh_ok "role $pg_role created"
+  fi
+}
+
+ensure_iam_mapping() {  # ensure_iam_mapping <pg_role> <iam_role_arn>
+  local pg_role="$1" iam_arn="$2"
+  if run_sql -tAc "SELECT * FROM sys.iam_pg_role_mappings" | grep -Fq "$iam_arn"; then
+    hh_info "$pg_role is already mapped to $iam_arn"
+  else
+    run_sql -c "AWS IAM GRANT $pg_role TO '$iam_arn';"
+    hh_ok "$pg_role mapped to $iam_arn"
+  fi
+}
+
 step_grants() {
   need_dsql
-  local role_arn="arn:aws:iam::${ACCOUNT_ID}:role/familyledger-service-role-${ENV}"
+  local service_role_arn="arn:aws:iam::${ACCOUNT_ID}:role/familyledger-service-role-${ENV}"
+  local worker_role_arn="arn:aws:iam::${ACCOUNT_ID}:role/familyledger-worker-role-${ENV}"
+  local fx_role_arn="arn:aws:iam::${ACCOUNT_ID}:role/familyledger-fx-fetcher-role-${ENV}"
   command -v psql >/dev/null 2>&1 || docker info >/dev/null 2>&1 || hh_die "needs psql or a running Docker"
-  PGPASSWORD="$(aws dsql generate-db-connect-admin-auth-token --region "$REGION" --hostname "$DSQL_ENDPOINT" --expires-in 3600)"
-  export PGPASSWORD PGSSLMODE=require   # a 1-hour admin token, only in this process; unset below
+  PGPASSWORD="$(aws dsql generate-db-connect-admin-auth-token --region "$REGION" --hostname "$DSQL_ENDPOINT" --expires-in 300)"
+  export PGPASSWORD PGSSLMODE=require   # 5-minute admin token, only in this process; unset below
 
   # One statement per call: Aurora DSQL runs each DDL / auth statement in its own transaction.
-  if [ "$(run_sql -tAc "SELECT 1 FROM pg_roles WHERE rolname = 'familyledger_app'")" = "1" ]; then
-    hh_info "role familyledger_app exists"
-  else
-    run_sql -c "CREATE ROLE familyledger_app WITH LOGIN;"
-    hh_ok "role familyledger_app created"
-  fi
-  if case "$(run_sql -tAc "SELECT * FROM sys.iam_pg_role_mappings")" in *"$role_arn"*) true ;; *) false ;; esac; then
-    hh_info "familyledger_app is already mapped to $role_arn"
-  else
-    run_sql -c "AWS IAM GRANT familyledger_app TO '$role_arn';"
-    hh_ok "familyledger_app mapped to the service role"
-  fi
-  # Append-only tables: SELECT + INSERT (exchange_rates is written by exchange_rate_fetcher).
-  run_sql -c "GRANT SELECT, INSERT ON TABLE exchange_rates, debt_repayment_plans TO familyledger_app;"
+  ensure_dsql_role familyledger_app
+  ensure_dsql_role familyledger_fx_writer
+  ensure_iam_mapping familyledger_app "$service_role_arn"
+  ensure_iam_mapping familyledger_app "$worker_role_arn"
+  ensure_iam_mapping familyledger_fx_writer "$fx_role_arn"
+
+  # exchange_rates: read-only for HTTP/workers; SELECT+INSERT only for dedicated exchange_rate_fetcher role.
+  run_sql -c "REVOKE INSERT, UPDATE, DELETE ON TABLE exchange_rates FROM familyledger_app;"
+  run_sql -c "GRANT SELECT ON TABLE exchange_rates TO familyledger_app;"
+  run_sql -c "GRANT SELECT, INSERT ON TABLE exchange_rates TO familyledger_fx_writer;"
+  # Append-only tables: SELECT + INSERT.
+  run_sql -c "GRANT SELECT, INSERT ON TABLE debt_repayment_plans TO familyledger_app;"
   # Mutable / soft-deletable tables (never _sqlx_migrations); no DELETE: soft deletes only.
-  # recurring_payment_records and goal_contributions take ledger ids, reversals and sweep
-  # bookkeeping as UPDATEs since Sprint 6 B0 (like debt_loan_payments).
   run_sql -c "GRANT SELECT, INSERT, UPDATE ON TABLE family_families, family_members, family_invite_tokens, payment_accounts, account_balance_snapshots, ledger_categories, ledger_transactions, debt_loan_kinds, debt_loans, debt_loan_payments, recurring_payments, recurring_payment_records, budget_monthly_budgets, budget_envelopes, planning_savings_goals, goal_contributions TO familyledger_app;"
   run_sql -c "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES TO familyledger_app;"
-  case "$(run_sql -tAc "SELECT * FROM sys.iam_pg_role_mappings")" in
-    *"$role_arn"*) ;;
-    *) hh_die "the IAM mapping of familyledger_app to $role_arn is missing" ;;
-  esac
+
+  local mappings
+  mappings="$(run_sql -tAc "SELECT * FROM sys.iam_pg_role_mappings")"
+  for expected_arn in "$service_role_arn" "$worker_role_arn" "$fx_role_arn"; do
+    echo "$mappings" | grep -Fq "$expected_arn" || hh_die "IAM mapping for $expected_arn is missing"
+  done
   unset PGPASSWORD
   hh_ok "grants applied"
 }
@@ -242,7 +272,9 @@ CLOUDFRONT_URL=$CLOUDFRONT_URL
 
 DSQL_CLUSTER_ID=$DSQL_ID
 DSQL_ENDPOINT=$DSQL_ENDPOINT
-DATABASE_URL=postgres://admin@${DSQL_ENDPOINT}:5432/postgres?sslmode=require
+DSQL_USER=familyledger_app
+# admin is only for migrate_runner and Step 5 grants bootstrap:
+DATABASE_URL=postgres://familyledger_app@${DSQL_ENDPOINT}:5432/postgres?sslmode=require
 
 EVENT_BUS_NAME=$EVENT_BUS_NAME
 EOF
@@ -258,7 +290,7 @@ EOF
 
 step_checks() {
   local failures=0 name state cfg retries dest count role policies
-  for name in debt-sweep snapshot-sweep snapshot-month-close exchange-rate-fetch; do
+  for name in debt-sweep recurring-sweep snapshot-sweep snapshot-month-close exchange-rate-fetch; do
     state="$(aws scheduler get-schedule --name "familyledger-$name-$ENV" --region "$REGION" --query State --output text 2>/dev/null || echo MISSING)"
     if [ "$state" = ENABLED ]; then hh_ok "schedule familyledger-$name-$ENV ENABLED"
     else hh_err "schedule familyledger-$name-$ENV is $state"; failures=$((failures + 1)); fi
@@ -278,7 +310,7 @@ step_checks() {
     --query 'length(MetricAlarms)' --output text 2>/dev/null || echo 0)"
   if [ "$count" = 3 ]; then hh_ok "3 exchange-rate alarms"; else hh_err "$count exchange-rate alarms (expected 3)"; failures=$((failures + 1)); fi
 
-  for name in ledger-events debt-events snapshot-worker; do
+  for name in ledger-events debt-events recurring-events snapshot-worker; do
     state="$(aws lambda list-event-source-mappings --function-name "familyledger-$name-$ENV" --region "$REGION" \
       --query 'EventSourceMappings[0].State' --output text 2>/dev/null || echo MISSING)"
     if [ "$state" = Enabled ]; then hh_ok "queue mapping of familyledger-$name-$ENV Enabled"
