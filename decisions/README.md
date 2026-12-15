@@ -38,6 +38,7 @@ An **Architectural Decision Record (ADR)** is a lightweight document capturing a
 | [0023](0023-domain-crate-bounded-context-modules.md) | Domain Crate Organized as Bounded-Context Modules | **Accepted** | 2026-12-04 (amended 2026-12-09, 2026-12-10, 2026-12-14) |
 | [0024](0024-retain-angular-over-svelte.md) | Retain Angular for the Web SPA After the Svelte 5 Spike | **Accepted** | 2026-12-09 |
 | [0025](0025-api-contract-and-typescript-dto-conventions.md) | REST API Contract and TypeScript DTO Conventions | **Accepted** | 2026-12-10 |
+| [0026](0026-expo-react-native-mobile-app.md) | Expo (React Native + TypeScript) for the Mobile App Instead of Flutter | **Proposed** | 2026-12-14 |
 
 ---
 
