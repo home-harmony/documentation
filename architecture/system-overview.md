@@ -27,8 +27,6 @@ graph TD
     EventBridge -.->|Async Reactions - Sprint 7| NotifLambda[Notification Service Lambda]
     EventBridge -->|Cross-Context Choreography| LedgerEventsLambda[Ledger Events Consumer]
     EventBridge -->|Cross-Context Choreography| DebtEventsLambda
-    EventBridge -->|HTTP API| RecurringLambda[Recurring Service Lambda]
-    EventBridge -->|HTTP API| PlanningLambda[Planning Service Lambda]
     
     MigrateRunner[Migration Runner Lambda] -->|Schema DDL| DSQL
 ```

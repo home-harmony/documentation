@@ -69,4 +69,4 @@ It prints `FAIL` and the reason, and exits with code 1. Fix the cause, using the
 - `grants` checks the role and the mapping before creating them;
 - `fetch` inserts no duplicate rows.
 
-The expected numbers (46 migrations; 582 tests, 68 ignored; 68 PostgreSQL tests; 95 % coverage) are defaults in `env`. When a later commit changes them, set `EXPECTED_MIGRATIONS`, `EXPECTED_TESTS_PASSED`, `EXPECTED_TESTS_IGNORED`, `EXPECTED_PG_PASSED` or `COVERAGE_THRESHOLD` before running. A different test count is only a warning; a different migration count or a lower coverage stops the run.
+The expected numbers (48 migrations; 772 tests, 91 ignored; 91 PostgreSQL tests; 95 % coverage) are defaults in `env`. When a later commit changes them, set `EXPECTED_MIGRATIONS`, `EXPECTED_TESTS_PASSED`, `EXPECTED_TESTS_IGNORED`, `EXPECTED_PG_PASSED` or `COVERAGE_THRESHOLD` before running. A different test count is only a warning; a different migration count or a lower coverage stops the run.

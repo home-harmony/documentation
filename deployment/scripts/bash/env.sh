@@ -35,9 +35,9 @@ export ENV="${ENV:-dev}"
 
 # Values the Sprint 6 release is expected to produce (sprint-6-gate-2-checklist.md).
 export EXPECTED_MIGRATIONS="${EXPECTED_MIGRATIONS:-48}"
-export EXPECTED_TESTS_PASSED="${EXPECTED_TESTS_PASSED:-582}"
-export EXPECTED_TESTS_IGNORED="${EXPECTED_TESTS_IGNORED:-68}"
-export EXPECTED_PG_PASSED="${EXPECTED_PG_PASSED:-68}"
+export EXPECTED_TESTS_PASSED="${EXPECTED_TESTS_PASSED:-772}"
+export EXPECTED_TESTS_IGNORED="${EXPECTED_TESTS_IGNORED:-91}"
+export EXPECTED_PG_PASSED="${EXPECTED_PG_PASSED:-91}"
 export COVERAGE_THRESHOLD="${COVERAGE_THRESHOLD:-95}"
 
 # The 11 Lambda packages (15 binaries: ledger_service also builds ledger_events,

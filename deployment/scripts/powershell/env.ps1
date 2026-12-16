@@ -40,9 +40,9 @@ $global:ENV = Get-HHSetting 'ENV' 'dev'
 
 # Values the Sprint 6 release is expected to produce (sprint-6-gate-2-checklist.md).
 $global:EXPECTED_MIGRATIONS = [int](Get-HHSetting 'EXPECTED_MIGRATIONS' '48')
-$global:EXPECTED_TESTS_PASSED = [int](Get-HHSetting 'EXPECTED_TESTS_PASSED' '582')
-$global:EXPECTED_TESTS_IGNORED = [int](Get-HHSetting 'EXPECTED_TESTS_IGNORED' '68')
-$global:EXPECTED_PG_PASSED = [int](Get-HHSetting 'EXPECTED_PG_PASSED' '68')
+$global:EXPECTED_TESTS_PASSED = [int](Get-HHSetting 'EXPECTED_TESTS_PASSED' '772')
+$global:EXPECTED_TESTS_IGNORED = [int](Get-HHSetting 'EXPECTED_TESTS_IGNORED' '91')
+$global:EXPECTED_PG_PASSED = [int](Get-HHSetting 'EXPECTED_PG_PASSED' '91')
 $global:COVERAGE_THRESHOLD = [double](Get-HHSetting 'COVERAGE_THRESHOLD' '95')
 
 # The 11 Lambda packages (15 binaries: ledger_service also builds ledger_events,
