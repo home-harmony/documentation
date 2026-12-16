@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.2
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   Deploys FamilyLedger to AWS from zero, or resumes a deploy (sprint-5-fresh-deploy.md Part D,
@@ -107,7 +107,7 @@ function Invoke-Sql([string[]]$PsqlArgs) {
 function Invoke-Lambda([string]$Function, [string]$Payload, [int]$ReadTimeout) {
   $payloadFile = Join-Path $target "payload-$Function.json"
   $outFile = Join-Path $target "response-$Function.json"
-  Set-Content -Path $payloadFile -Value $Payload -NoNewline
+  Write-HHUtf8 $payloadFile $Payload
   try {
     $err = aws lambda invoke --function-name $Function --region $REGION --cli-binary-format raw-in-base64-out `
       --cli-read-timeout $ReadTimeout --payload "file://$payloadFile" $outFile --query FunctionError --output text
@@ -226,7 +226,7 @@ function Step-grants {
   $fxRoleArn = "arn:aws:iam::$($ACCOUNT_ID):role/familyledger-fx-fetcher-role-$ENV"
   $hasPsql = [bool](Get-Command psql -ErrorAction SilentlyContinue)
   if (-not $hasPsql) {
-    docker info *> $null
+    Invoke-HHQuiet { docker info *> $null }
     if ($LASTEXITCODE -ne 0) { Stop-HH 'needs psql or a running Docker' }
   }
   # A 5-minute admin token, only in this process; removed in finally.
@@ -276,7 +276,7 @@ function Step-outputs {
   Import-HHOutputs | Out-Null
   if (-not $API_URL -or -not $CLIENT_ID) { Stop-HH 'core or services outputs missing' }
   $envFile = Join-Path $BACKEND_DIR ".env.$ENV"
-  @"
+  $envContent = @"
 AWS_REGION=$REGION
 ENVIRONMENT=$ENV
 
@@ -294,11 +294,12 @@ DSQL_USER=familyledger_app
 DATABASE_URL=postgres://familyledger_app@$($DSQL_ENDPOINT):5432/postgres?sslmode=require
 
 EVENT_BUS_NAME=$EVENT_BUS_NAME
-"@ | Set-Content -Path $envFile -Encoding utf8
+"@
+  Write-HHUtf8 $envFile $envContent
   Write-HHOk "wrote backend/.env.$ENV (gitignored)"
   Invoke-HHNative { aws events describe-event-bus --name $EVENT_BUS_NAME --region $REGION | Out-Null } 'describe-event-bus'
   Write-HHOk "event bus $EVENT_BUS_NAME"
-  $code = (Invoke-WebRequest -Uri "$($API_URL.TrimEnd('/'))/profile/families" -SkipHttpErrorCheck -UseBasicParsing -TimeoutSec 30).StatusCode
+  $code = Get-HHHttpStatus "$($API_URL.TrimEnd('/'))/profile/families" 30
   if ($code -eq 401) { Write-HHOk 'API without a token answers 401' } else { Stop-HH "API answered $code instead of 401" }
   Show-HHSession
 }
@@ -306,38 +307,48 @@ EVENT_BUS_NAME=$EVENT_BUS_NAME
 function Step-checks {
   $failures = 0
   foreach ($name in 'debt-sweep', 'recurring-sweep', 'planning-sweep', 'snapshot-sweep', 'snapshot-month-close', 'exchange-rate-fetch') {
-    $state = aws scheduler get-schedule --name "familyledger-$name-$ENV" --region $REGION --query State --output text 2>$null
-    if ($LASTEXITCODE -ne 0) { $state = 'MISSING' }
+    $state = (Invoke-HHQuiet { aws scheduler get-schedule --name "familyledger-$name-$ENV" --region $REGION --query State --output text 2>$null } | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $state) { $state = 'MISSING' }
     if ($state -eq 'ENABLED') { Write-HHOk "schedule familyledger-$name-$ENV ENABLED" }
     else { Write-HHErr "schedule familyledger-$name-$ENV is $state"; $failures++ }
   }
 
-  $cfg = aws lambda get-function-event-invoke-config --function-name "familyledger-exchange-rate-fetcher-$ENV" `
-    --region $REGION --query '[MaximumRetryAttempts, DestinationConfig.OnFailure.Destination]' --output json | ConvertFrom-Json
-  $dest = $cfg[1]
-  if ($cfg[0] -eq 2 -and $dest -like "*familyledger-exchange-rate-fetch-dlq-$ENV") {
+  $cfg = ConvertFrom-HHJson (Invoke-HHQuiet {
+      aws lambda get-function-event-invoke-config --function-name "familyledger-exchange-rate-fetcher-$ENV" `
+        --region $REGION --query '[MaximumRetryAttempts, DestinationConfig.OnFailure.Destination]' --output json 2>$null
+    })
+  $retries = if ($cfg) { $cfg[0] } else { $null }
+  $dest = if ($cfg) { $cfg[1] } else { '' }
+  if ($retries -eq 2 -and $dest -like "*familyledger-exchange-rate-fetch-dlq-$ENV") {
     Write-HHOk 'fetcher: 2 async retries, on-failure destination the fetch DLQ'
   } else {
-    Write-HHErr "fetcher event invoke config: retries=$($cfg[0]) destination=$dest"; $failures++
+    Write-HHErr "fetcher event invoke config: retries=$retries destination=$dest"; $failures++
   }
 
-  $count = [int](aws cloudwatch describe-alarms --alarm-name-prefix 'familyledger-' --region $REGION `
-      --query "length(MetricAlarms[?ends_with(AlarmName, '-$ENV')])" --output text)
+  $count = [int]((Invoke-HHQuiet {
+        aws cloudwatch describe-alarms --alarm-name-prefix 'familyledger-' --region $REGION `
+          --query "length(MetricAlarms[?ends_with(AlarmName, '-$ENV')])" --output text
+      } | Out-String).Trim())
   if ($count -eq 14) { Write-HHOk '14 CloudWatch alarms' } else { Write-HHErr "$count CloudWatch alarms (expected 14)"; $failures++ }
 
   foreach ($name in 'ledger-events', 'debt-events', 'recurring-events', 'planning-events', 'snapshot-worker') {
-    $state = aws lambda list-event-source-mappings --function-name "familyledger-$name-$ENV" --region $REGION `
-      --query 'EventSourceMappings[0].State' --output text
+    $state = (Invoke-HHQuiet {
+        aws lambda list-event-source-mappings --function-name "familyledger-$name-$ENV" --region $REGION `
+          --query 'EventSourceMappings[0].State' --output text 2>$null
+      } | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $state) { $state = 'MISSING' }
     if ($state -eq 'Enabled') { Write-HHOk "queue mapping of familyledger-$name-$ENV Enabled" }
     else { Write-HHErr "queue mapping of familyledger-$name-$ENV is $state"; $failures++ }
   }
 
-  $roleArn = aws scheduler get-schedule --name "familyledger-exchange-rate-fetch-$ENV" --region $REGION --query Target.RoleArn --output text 2>$null
+  $roleArn = Invoke-HHQuiet { aws scheduler get-schedule --name "familyledger-exchange-rate-fetch-$ENV" --region $REGION --query Target.RoleArn --output text 2>$null }
   $policies = ''
   if ($LASTEXITCODE -eq 0 -and $roleArn) {
-    $role = $roleArn.Trim().Split('/')[-1]
-    foreach ($p in @(aws iam list-role-policies --role-name $role --query PolicyNames --output json | ConvertFrom-Json)) {
-      $policies += aws iam get-role-policy --role-name $role --policy-name $p --query PolicyDocument --output json
+    $role = ($roleArn | Out-String).Trim().Split('/')[-1]
+    $policyNames = ConvertFrom-HHJson (Invoke-HHQuiet { aws iam list-role-policies --role-name $role --query PolicyNames --output json 2>$null })
+    foreach ($p in @($policyNames)) {
+      if (-not $p) { continue }
+      $policies += (Invoke-HHQuiet { aws iam get-role-policy --role-name $role --policy-name $p --query PolicyDocument --output json } | Out-String)
     }
   }
   if ($policies -like '*sqs:SendMessage*') { Write-HHOk 'fetch schedule role may send to its DLQ' }

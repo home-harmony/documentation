@@ -4,7 +4,7 @@
 #
 # Usage: cognito-client.sh verify | repair | delete-test-users
 #
-#   verify             exit 1 unless: auth flows exactly ALLOW_USER_SRP_AUTH + ALLOW_REFRESH_TOKEN_AUTH,
+#   verify             exit 1 unless: auth flows = ALLOW_USER_SRP_AUTH (RefreshTokenRotation enabled),
 #                      COGNITO among the identity providers, PreventUserExistenceErrors ENABLED,
 #                      token revocation on, callback / logout URLs = the core stack parameters
 #   repair             save the client's whole configuration, set those values back, apply it, verify
@@ -48,7 +48,7 @@ verify() {  # note: called as `verify || ...`, where set -e is off, so every fai
     existence: .PreventUserExistenceErrors, revocation: .EnableTokenRevocation,
     callbacks: .CallbackURLs, logouts: .LogoutURLs}'
   problems="$(echo "$client" | jq -r --arg cb "$callback_url" --arg lo "$logout_url" '
-    [ (if ((.ExplicitAuthFlows // []) | sort) != ["ALLOW_REFRESH_TOKEN_AUTH", "ALLOW_USER_SRP_AUTH"]
+    [ (if ((.ExplicitAuthFlows // []) | sort) != ["ALLOW_USER_SRP_AUTH"]
          then "auth flows are \(.ExplicitAuthFlows // [])" else empty end),
       (if ((.SupportedIdentityProviders // []) | index("COGNITO")) == null
          then "COGNITO is not an identity provider" else empty end),
@@ -79,7 +79,7 @@ case "$action" in
     describe | jq --arg cb "$callback_url" --arg lo "$logout_url" "$UPDATABLE
       | .PreventUserExistenceErrors = \"ENABLED\" | .EnableTokenRevocation = true
       | .SupportedIdentityProviders = ((.SupportedIdentityProviders // []) + [\"COGNITO\"] | unique)
-      | .ExplicitAuthFlows = [\"ALLOW_USER_SRP_AUTH\", \"ALLOW_REFRESH_TOKEN_AUTH\"]
+      | .ExplicitAuthFlows = [\"ALLOW_USER_SRP_AUTH\"]
       | .CallbackURLs = [\$cb] | .LogoutURLs = [\$lo]" > "$fix_file"
     aws cognito-idp update-user-pool-client --cli-input-json "file://$fix_file" --region "$REGION" >/dev/null
     hh_ok "client updated"

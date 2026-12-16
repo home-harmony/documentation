@@ -2,7 +2,7 @@
 
 These scripts run the steps of the [Sprint 5 deploy from zero](../sprint-5-fresh-deploy.md) and the [main runbook](../aws-deployment-and-teardown.md). They check each result against the expected values. The runbooks still explain every step: read them first, and use them when a script stops.
 
-Each script exists twice and behaves the same way: [`bash/`](./bash/) for Bash 3.2+ on macOS or Linux, and [`powershell/`](./powershell/) for PowerShell 7.2+ on Windows, macOS or Linux.
+Each script exists twice and behaves the same way: [`bash/`](./bash/) for Bash 3.2+ on macOS or Linux, and [`powershell/`](./powershell/) for PowerShell 5.1+ / 7.2+ on Windows, macOS or Linux.
 
 | Script (`bash/…sh` · `powershell/…ps1`) | Runbook part | What it does |
 | :--- | :--- | :--- |
@@ -56,7 +56,7 @@ How the scripts find the Aurora DSQL cluster: `--dsql-id` / `-DsqlId` when given
 
 ## What the scripts never do
 
-- Write an AWS identifier into a tracked file. The cluster id goes to `sam deploy --parameter-overrides`. The stack outputs go to `backend/.env.<env>`, which is gitignored. `src/environments/environment.prod.ts` is written for the build and restored with `git checkout` afterwards, even when the build fails.
+- Write an AWS identifier into a tracked file. The cluster id goes to `sam deploy --parameter-overrides`. The stack outputs go to `backend/.env.<env>`, which is gitignored. `src/environments/environment.deploy.local.ts` (gitignored) is written for the build and removed afterwards, even when the build fails.
 - Print or store credentials. The database admin token lives only in the `grants` step's process environment.
 - Patch AWS resources by hand. A wiring check that fails is reported, and the fix goes into the templates.
 - Delete anything outside this environment's `familyledger-*-$ENV` resources and the Aurora DSQL clusters it uses: the one named by the `data` stack, the ones tagged `Project=FamilyLedger` and `Environment=$ENV`, or the one given with `--dsql-id` / `-DsqlId`. They never delete the `aws-sam-cli-managed-default` stack.

@@ -1,10 +1,10 @@
-﻿#Requires -Version 7.2
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   Checks or repairs the Cognito web app client against what the core stack deployed
   (smoke-tests.md "Verify the client after the revert"), and removes the smoke-test users.
 .DESCRIPTION
-  verify             exit 1 unless: auth flows exactly ALLOW_USER_SRP_AUTH + ALLOW_REFRESH_TOKEN_AUTH,
+  verify             exit 1 unless: auth flows = ALLOW_USER_SRP_AUTH (RefreshTokenRotation enabled),
                      COGNITO among the identity providers, PreventUserExistenceErrors ENABLED,
                      token revocation on, callback / logout URLs = the core stack parameters
   repair             save the client's whole configuration, set those values back, apply it, verify
@@ -62,7 +62,7 @@ function Test-Client {
 
   $problems = @()
   $flows = @(Get-Prop $c 'ExplicitAuthFlows') | Sort-Object
-  if (($flows -join ',') -ne 'ALLOW_REFRESH_TOKEN_AUTH,ALLOW_USER_SRP_AUTH') { $problems += "auth flows are $($flows -join ', ')" }
+  if (($flows -join ',') -ne 'ALLOW_USER_SRP_AUTH') { $problems += "auth flows are $($flows -join ', ')" }
   if ('COGNITO' -notin @(Get-Prop $c 'SupportedIdentityProviders')) { $problems += 'COGNITO is not an identity provider' }
   if ((Get-Prop $c 'PreventUserExistenceErrors') -ne 'ENABLED') {
     $problems += "PreventUserExistenceErrors is $(Get-Prop $c 'PreventUserExistenceErrors')"
@@ -94,14 +94,14 @@ switch ($Action) {
       PreventUserExistenceErrors = 'ENABLED'
       EnableTokenRevocation      = $true
       SupportedIdentityProviders = $idps
-      ExplicitAuthFlows          = @('ALLOW_USER_SRP_AUTH', 'ALLOW_REFRESH_TOKEN_AUTH')
+      ExplicitAuthFlows          = @('ALLOW_USER_SRP_AUTH')
       CallbackURLs               = @($callbackUrl)
       LogoutURLs                 = @($logoutUrl)
     }
     foreach ($k in $set.Keys) { $fixed | Add-Member -Force -NotePropertyName $k -NotePropertyValue $set[$k] }
     $fixFile = Join-Path ([IO.Path]::GetTempPath()) "familyledger-$([IO.Path]::GetRandomFileName()).json"
     try {
-      $fixed | ConvertTo-Json -Depth 5 | Set-Content -Path $fixFile
+      Write-HHUtf8 $fixFile ($fixed | ConvertTo-Json -Depth 5)
       Invoke-HHNative { aws cognito-idp update-user-pool-client --cli-input-json "file://$fixFile" --region $REGION | Out-Null } 'update-user-pool-client'
     } finally {
       Remove-Item $fixFile -ErrorAction SilentlyContinue
@@ -113,7 +113,7 @@ switch ($Action) {
     Assert-HHDev
     Write-HHStep 'Delete the smoke-test users'
     foreach ($user in 'smoke-alice@example.com', 'smoke-bob@example.com') {
-      aws cognito-idp admin-delete-user --user-pool-id $USER_POOL_ID --username $user --region $REGION 2>$null
+      Invoke-HHQuiet { aws cognito-idp admin-delete-user --user-pool-id $USER_POOL_ID --username $user --region $REGION 2>$null }
       if ($LASTEXITCODE -eq 0) { Write-HHOk "deleted $user" } else { Write-HHInfo "$user does not exist" }
     }
   }

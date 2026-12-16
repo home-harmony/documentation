@@ -1,4 +1,4 @@
-#Requires -Version 7.2
+#Requires -Version 5.1
 <#
 .SYNOPSIS
   Offline gates and builds (sprint-5-fresh-deploy.md Part B). Touches AWS only for `sam validate`.
@@ -43,8 +43,14 @@ function Get-TestTotals([string]$Log) {
 }
 
 # Runs a native command, copies its output to a log and the console, throws on a non-zero exit.
-function Invoke-Logged([string]$Log, [scriptblock]$Command, [string]$What) {
-  & $Command 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $Log -Append
+function Invoke-Logged([string]$Log, [scriptblock]$LoggedCommand, [string]$What) {
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    & $LoggedCommand 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $Log -Append
+  } finally {
+    $ErrorActionPreference = $prev
+  }
   if ($LASTEXITCODE -ne 0) { Stop-HH "$What failed (exit code $LASTEXITCODE, log: $Log)" }
 }
 
@@ -67,7 +73,7 @@ try {
 
   if (-not $SkipPg) {
     Write-HHStep 'B.2 PostgreSQL 16 suites (Docker)'
-    docker info *> $null
+    Invoke-HHQuiet { docker info *> $null }
     if ($LASTEXITCODE -ne 0) { Stop-HH 'Docker is not running' }
     $pgLog = Join-Path $target 'gates-pg.log'
     Remove-Item $pgLog -ErrorAction SilentlyContinue

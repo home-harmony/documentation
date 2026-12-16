@@ -9,7 +9,7 @@ Run these after a [first deployment](./aws-deployment-and-teardown.md#3-clean-en
 
 ## 1. Obtain test `IdToken`s
 
-The production Cognito client enables only `ALLOW_USER_SRP_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH`, so pick one:
+The production Cognito client enables only `ALLOW_USER_SRP_AUTH` (refresh tokens rotate via `/oauth2/token` with `RefreshTokenRotation` enabled), so pick one:
 
 - **Option A — no client changes (Hosted UI):** create the users (first two commands below), open
   `https://familyledger-<ENV>-<ACCOUNT_ID>.auth.<REGION>.amazoncognito.com/login?client_id=<CLIENT_ID>&response_type=code&scope=openid+email+profile&redirect_uri=http://localhost:4200/auth/callback`,
@@ -126,7 +126,7 @@ When finished, delete the test users (`aws cognito-idp admin-delete-user --user-
 
 Scripted: `documentation/deployment/scripts/bash/cognito-client.sh verify` (or `repair`, or `delete-test-users`); PowerShell: `cognito-client.ps1` with the same actions. See [`scripts/`](./scripts/README.md). The commands below do the same by hand.
 
-The client must match the `FamilyLedgerWebAppClient` resource in `backend/infrastructure/sam/template.yaml`: `ExplicitAuthFlows` = `ALLOW_USER_SRP_AUTH`, `ALLOW_REFRESH_TOKEN_AUTH` (no `ALLOW_ADMIN_USER_PASSWORD_AUTH`); `SupportedIdentityProviders` includes `COGNITO` (plus the Google provider when it is configured); `PreventUserExistenceErrors` = `ENABLED`; `EnableTokenRevocation` = `true`; the callback and logout URLs you deployed `core` with.
+The client must match the `FamilyLedgerWebAppClient` resource in `backend/infrastructure/sam/template.yaml`: `ExplicitAuthFlows` = `ALLOW_USER_SRP_AUTH` (no `ALLOW_ADMIN_USER_PASSWORD_AUTH`); `SupportedIdentityProviders` includes `COGNITO` (plus the Google provider when it is configured); `PreventUserExistenceErrors` = `ENABLED`; `EnableTokenRevocation` = `true`; `RefreshTokenRotation` = `ENABLED`; the callback and logout URLs you deployed `core` with.
 
 One line, the same in PowerShell (with `$USER_POOL_ID`, `$CLIENT_ID`, `$REGION`) and Bash / Zsh (quote the variables there):
 
@@ -154,7 +154,7 @@ $IDPS = @(@($CLIENT.SupportedIdentityProviders) + "COGNITO" | Where-Object { $_ 
 $FIXED | Add-Member -Force -NotePropertyName PreventUserExistenceErrors -NotePropertyValue "ENABLED"
 $FIXED | Add-Member -Force -NotePropertyName EnableTokenRevocation -NotePropertyValue $true
 $FIXED | Add-Member -Force -NotePropertyName SupportedIdentityProviders -NotePropertyValue $IDPS
-$FIXED | Add-Member -Force -NotePropertyName ExplicitAuthFlows -NotePropertyValue @("ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH")
+$FIXED | Add-Member -Force -NotePropertyName ExplicitAuthFlows -NotePropertyValue @("ALLOW_USER_SRP_AUTH")
 $FIXED | Add-Member -Force -NotePropertyName CallbackURLs -NotePropertyValue @($CALLBACK)
 $FIXED | Add-Member -Force -NotePropertyName LogoutURLs -NotePropertyValue @($LOGOUT)
 $FIX_FILE = Join-Path ([IO.Path]::GetTempPath()) "familyledger-client-fixed.json"
@@ -186,7 +186,7 @@ aws cognito-idp describe-user-pool-client --user-pool-id "$USER_POOL_ID" --clien
    | with_entries(select(.value != null))
    | .PreventUserExistenceErrors = "ENABLED" | .EnableTokenRevocation = true
    | .SupportedIdentityProviders = ((.SupportedIdentityProviders // []) + ["COGNITO"] | unique)
-   | .ExplicitAuthFlows = ["ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
+   | .ExplicitAuthFlows = ["ALLOW_USER_SRP_AUTH"]
    | .CallbackURLs = [$callback] | .LogoutURLs = [$logout]' > "$FIX_FILE"
 aws cognito-idp update-user-pool-client --cli-input-json "file://$FIX_FILE" --region "$REGION"
 rm -f "$FIX_FILE"

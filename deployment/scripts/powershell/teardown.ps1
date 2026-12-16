@@ -1,4 +1,4 @@
-#Requires -Version 7.2
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   Deletes the FamilyLedger dev environment (sprint-5-fresh-deploy.md Part C, runbook §5).
@@ -47,7 +47,7 @@ elseif (-not $KeepCluster) {
   $fromStack = Get-HHStackParam "familyledger-data-$ENV" 'DsqlClusterIdentifier'
   $dsqlIds = @(@($fromStack) + @(Find-HHDsqlClusters) | Where-Object { $_ -and -not $_.StartsWith('<') } | Sort-Object -Unique)
 }
-$allClusters = @(aws dsql list-clusters --region $REGION --query 'clusters[].identifier' --output json | ConvertFrom-Json)
+$allClusters = @(ConvertFrom-HHJson (Invoke-HHQuiet { aws dsql list-clusters --region $REGION --query 'clusters[].identifier' --output json }))
 if ($KeepCluster) {
   Write-HHInfo "Aurora DSQL cluster(s) kept: $(if ($allClusters) { $allClusters -join ' ' } else { 'none' })"
 } else {
@@ -66,12 +66,14 @@ Remove-Stack "familyledger-data-$ENV"
 
 Write-HHStep 'C.3 Empty the SPA bucket, delete core'
 $bucket = "familyledger-spa-$ENV-$ACCOUNT_ID"
-aws s3api head-bucket --bucket $bucket --region $REGION *> $null
+Invoke-HHQuiet { aws s3api head-bucket --bucket $bucket --region $REGION *> $null }
 if ($LASTEXITCODE -eq 0) {
   Invoke-HHNative { aws s3 rm "s3://$bucket" --recursive --region $REGION --only-show-errors } 'aws s3 rm'
-  $versions = aws s3api list-object-versions --bucket $bucket --region $REGION --output json | ConvertFrom-Json
-  foreach ($item in @($versions.Versions) + @($versions.DeleteMarkers) | Where-Object { $_ }) {
-    Invoke-HHNative { aws s3api delete-object --bucket $bucket --key $item.Key --version-id $item.VersionId --region $REGION | Out-Null } 'delete-object'
+  $versions = ConvertFrom-HHJson (Invoke-HHNative { aws s3api list-object-versions --bucket $bucket --region $REGION --output json } 'list-object-versions')
+  if ($versions) {
+    foreach ($item in @($versions.Versions) + @($versions.DeleteMarkers) | Where-Object { $_ }) {
+      Invoke-HHNative { aws s3api delete-object --bucket $bucket --key $item.Key --version-id $item.VersionId --region $REGION | Out-Null } 'delete-object'
+    }
   }
   Write-HHOk "$bucket emptied (objects, versions, delete markers)"
 } else {
@@ -90,8 +92,10 @@ if (-not $KeepCluster) {
 }
 
 Write-HHStep "C.5 Lambda log groups (/aws/lambda/familyledger-*-$ENV)"
-$groups = aws logs describe-log-groups --log-group-name-prefix '/aws/lambda/familyledger-' --region $REGION `
-  --query 'logGroups[].logGroupName' --output json | ConvertFrom-Json
+$groups = ConvertFrom-HHJson (Invoke-HHQuiet {
+    aws logs describe-log-groups --log-group-name-prefix '/aws/lambda/familyledger-' --region $REGION `
+      --query 'logGroups[].logGroupName' --output json
+  })
 # Only this environment's functions.
 foreach ($group in @($groups) | Where-Object { $_ -like "*/familyledger-*-$ENV" }) {
   Invoke-HHNative { aws logs delete-log-group --log-group-name $group --region $REGION } "delete-log-group $group"
@@ -108,7 +112,7 @@ $buses = aws events list-event-buses --region $REGION --query "EventBuses[?Name 
 if ($buses) { Write-HHErr "event bus left: $buses"; $leftovers++ } else { Write-HHOk "no familyledger-events-$ENV bus" }
 $pools = aws cognito-idp list-user-pools --max-results 60 --region $REGION --query "UserPools[?Name == 'familyledger-users-$ENV'].Name" --output text
 if ($pools) { Write-HHErr "user pool left: $pools"; $leftovers++ } else { Write-HHOk "no familyledger-users-$ENV user pool" }
-foreach ($id in @(aws dsql list-clusters --region $REGION --query 'clusters[].identifier' --output json | ConvertFrom-Json)) {
+foreach ($id in @(ConvertFrom-HHJson (Invoke-HHQuiet { aws dsql list-clusters --region $REGION --query 'clusters[].identifier' --output json }))) {
   if ($id) { Write-HHInfo "cluster ${id}: $(aws dsql get-cluster --identifier $id --region $REGION --query status --output text)" }
 }
 

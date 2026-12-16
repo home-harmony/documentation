@@ -1,7 +1,7 @@
-﻿#Requires -Version 7.2
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  FamilyLedger deploy scripts — session variables and shared helpers (PowerShell 7.2+).
+  FamilyLedger deploy scripts — session variables and shared helpers (PowerShell 5.1+ / 7+).
 
 .DESCRIPTION
   Dot-source it into your session to get the variables the runbooks and smoke tests use:
@@ -64,9 +64,50 @@ function Write-HHErr([string]$Text) { Write-Host "    FAIL " -ForegroundColor Re
 function Stop-HH([string]$Text) { Write-HHErr $Text; throw $Text }
 
 # Runs a native command and throws when it exits non-zero. Output passes through.
-function Invoke-HHNative([scriptblock]$Command, [string]$What = 'command') {
-  & $Command
+function Invoke-HHNative([scriptblock]$HhCommand, [string]$What = 'command') {
+  & $HhCommand
   if ($LASTEXITCODE -ne 0) { Stop-HH "$What failed (exit code $LASTEXITCODE)" }
+}
+
+# Runs a noisy or expected-to-fail probe without PS 5.1 terminating on redirected stderr.
+function Invoke-HHQuiet([scriptblock]$HhQuietCommand) {
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    & $HhQuietCommand
+  } finally {
+    $ErrorActionPreference = $prev
+  }
+}
+
+# Converts native CLI JSON output arrays/strings safely in both PS 5.1 and PS 7+.
+function ConvertFrom-HHJson([object]$InputLines) {
+  $text = ($InputLines | Out-String).Trim()
+  if (-not $text) { return $null }
+  return ($text | ConvertFrom-Json)
+}
+
+# Writes UTF-8 without BOM (PS 5.1 Set-Content -Encoding utf8 writes a BOM).
+function Write-HHUtf8([string]$Path, [string]$Content) {
+  $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+  [System.IO.File]::WriteAllText($resolved, $Content, [System.Text.UTF8Encoding]::new($false))
+}
+
+# Returns the HTTP status code without throwing on 4xx/5xx in either PS 5.1 or PS 7+.
+function Get-HHHttpStatus([string]$Uri, [int]$TimeoutSec = 30) {
+  if ($PSVersionTable.PSVersion.Major -ge 7) {
+    return [int](Invoke-WebRequest -Uri $Uri -SkipHttpErrorCheck -UseBasicParsing -TimeoutSec $TimeoutSec).StatusCode
+  }
+  [System.Net.ServicePointManager]::SecurityProtocol =
+    [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+  try {
+    return [int](Invoke-WebRequest -Uri $Uri -UseBasicParsing -TimeoutSec $TimeoutSec).StatusCode
+  } catch [System.Net.WebException] {
+    if ($_.Exception.Response) {
+      return [int]$_.Exception.Response.StatusCode
+    }
+    throw
+  }
 }
 
 # ── Guards ──────────────────────────────────────────────────────────────────────────────
@@ -98,10 +139,10 @@ function Confirm-HH([string]$Prompt, [string]$Expected) {
 function Get-HHAccountId {
   # Always asked again: the profile may have changed since the last script in this session.
   $global:ACCOUNT_ID = $null
-  $id = aws sts get-caller-identity --query Account --output text 2>$null
+  $id = Invoke-HHQuiet { aws sts get-caller-identity --query Account --output text 2>$null }
   if ($LASTEXITCODE -ne 0 -or -not $id) { return $false }
-  $global:ACCOUNT_ID = $id.Trim()
-  return $true
+  $global:ACCOUNT_ID = ($id | Out-String).Trim()
+  return [bool]$global:ACCOUNT_ID
 }
 
 function ConvertFrom-HHNone([string]$Value) {
@@ -110,35 +151,39 @@ function ConvertFrom-HHNone([string]$Value) {
 }
 
 function Test-HHStack([string]$Stack) {
-  aws cloudformation describe-stacks --stack-name $Stack --region $global:REGION *> $null
+  Invoke-HHQuiet { aws cloudformation describe-stacks --stack-name $Stack --region $global:REGION *> $null }
   return ($LASTEXITCODE -eq 0)
 }
 
 function Get-HHCfnOutput([string]$Stack, [string]$Key) {
-  $value = aws cloudformation describe-stacks --stack-name $Stack --region $global:REGION `
-    --query "Stacks[0].Outputs[?OutputKey=='$Key'].OutputValue | [0]" --output text 2>$null
+  $value = Invoke-HHQuiet {
+    aws cloudformation describe-stacks --stack-name $Stack --region $global:REGION `
+      --query "Stacks[0].Outputs[?OutputKey=='$Key'].OutputValue | [0]" --output text 2>$null
+  }
   if ($LASTEXITCODE -ne 0) { return '' }
-  return ConvertFrom-HHNone $value
+  return ConvertFrom-HHNone ($value | Out-String)
 }
 
 function Get-HHStackParam([string]$Stack, [string]$Key) {
-  $value = aws cloudformation describe-stacks --stack-name $Stack --region $global:REGION `
-    --query "Stacks[0].Parameters[?ParameterKey=='$Key'].ParameterValue | [0]" --output text 2>$null
+  $value = Invoke-HHQuiet {
+    aws cloudformation describe-stacks --stack-name $Stack --region $global:REGION `
+      --query "Stacks[0].Parameters[?ParameterKey=='$Key'].ParameterValue | [0]" --output text 2>$null
+  }
   if ($LASTEXITCODE -ne 0) { return '' }
-  return ConvertFrom-HHNone $value
+  return ConvertFrom-HHNone ($value | Out-String)
 }
 
 # Ids of the live clusters tagged Project=FamilyLedger, Environment=$ENV.
 function Find-HHDsqlClusters {
-  $arns = aws dsql list-clusters --region $global:REGION --query 'clusters[].arn' --output json | ConvertFrom-Json
+  $arns = ConvertFrom-HHJson (Invoke-HHQuiet { aws dsql list-clusters --region $global:REGION --query 'clusters[].arn' --output json })
   foreach ($arn in @($arns)) {
     if (-not $arn) { continue }
-    $tags = (aws dsql list-tags-for-resource --resource-arn $arn --region $global:REGION --output json 2>$null |
-      ConvertFrom-Json).tags
+    $rawTags = ConvertFrom-HHJson (Invoke-HHQuiet { aws dsql list-tags-for-resource --resource-arn $arn --region $global:REGION --output json 2>$null })
+    $tags = if ($rawTags) { $rawTags.tags } else { $null }
     if (-not $tags -or $tags.Project -ne 'FamilyLedger' -or $tags.Environment -ne $global:ENV) { continue }
     $id = $arn.Split('/')[-1]
-    $status = aws dsql get-cluster --identifier $id --region $global:REGION --query status --output text 2>$null
-    if ($status -and $status.Trim() -notin @('DELETING', 'DELETED')) { $id }
+    $status = Invoke-HHQuiet { aws dsql get-cluster --identifier $id --region $global:REGION --query status --output text 2>$null }
+    if ($status -and ($status | Out-String).Trim() -notin @('DELETING', 'DELETED')) { $id }
   }
 }
 
@@ -160,8 +205,10 @@ function Import-HHOutputs {
     $global:USER_POOL_ID = Get-HHCfnOutput $core 'CognitoUserPoolId'
     $global:CLIENT_ID = Get-HHCfnOutput $core 'CognitoWebAppClientId'
     $global:CLOUDFRONT_URL = Get-HHCfnOutput $core 'CloudFrontUrl'
-    $global:DIST_ID = ConvertFrom-HHNone (aws cloudformation list-stack-resources --stack-name $core --region $global:REGION `
-        --query "StackResourceSummaries[?LogicalResourceId=='FamilyLedgerCdn'].PhysicalResourceId | [0]" --output text)
+    $global:DIST_ID = ConvertFrom-HHNone ((Invoke-HHQuiet {
+          aws cloudformation list-stack-resources --stack-name $core --region $global:REGION `
+            --query "StackResourceSummaries[?LogicalResourceId=='FamilyLedgerCdn'].PhysicalResourceId | [0]" --output text
+        }) | Out-String)
   }
   if (Test-HHStack $data) {
     $global:EVENT_BUS_NAME = Get-HHCfnOutput $data 'EventBusName'

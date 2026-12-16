@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.2
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   Builds the Angular SPA against the deployed stacks and publishes it (runbook §3 Step 8,
@@ -48,7 +48,7 @@ Push-Location $FRONTEND_DIR
 try {
   Write-HHStep "Write gitignored $envFile for $ENV (removed after build)"
   try {
-    @"
+    $envContent = @"
 import type { AppConfig } from '../app/core/config/models/app-config';
 
 export const environment: AppConfig = {
@@ -59,7 +59,8 @@ export const environment: AppConfig = {
   callbackUrl: '$callbackUrl',
   logoutUrl: '$logoutUrl',
 };
-"@ | Set-Content -Path $envFile -Encoding utf8
+"@
+    Write-HHUtf8 (Join-Path $FRONTEND_DIR $envFile) $envContent
 
     Write-HHStep 'Build'
     Invoke-HHNative { pnpm install --frozen-lockfile } 'pnpm install'

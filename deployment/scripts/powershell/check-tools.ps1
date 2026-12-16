@@ -1,4 +1,4 @@
-#Requires -Version 7.2
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   Checks the workstation for every tool the deploy needs (sprint-5-fresh-deploy.md A.1–A.3).
@@ -14,9 +14,10 @@ $HH_NO_AUTOLOAD = $true
 . (Join-Path $PSScriptRoot 'env.ps1')
 
 $failures = 0
-function Test-Tool([string]$Name, [bool]$Required, [scriptblock]$Command) {
-  $out = $null
-  try { $out = (& $Command 2>&1 | Select-Object -First 1) } catch { $out = $null }
+function Test-Tool([string]$Name, [bool]$Required, [scriptblock]$CheckCommand) {
+  $lines = @()
+  try { $lines = @(Invoke-HHQuiet { & $CheckCommand 2>&1 }) } catch { $lines = @() }
+  $out = $lines | Select-Object -First 1
   if ($LASTEXITCODE -eq 0 -and $out) {
     Write-HHOk ("{0,-16} {1}" -f $Name, $out)
   } elseif ($Required) {
@@ -53,7 +54,7 @@ if (Test-Command 'psql') { Test-Tool 'psql' $false { psql --version } }
 else { Write-HHWarn 'psql             missing: the grants step uses Docker (postgres:16-alpine) instead' }
 
 Write-HHStep 'Docker engine'
-$server = if (Test-Command 'docker') { docker info --format '{{.ServerVersion}}' 2>$null } else { $null }
+$server = if (Test-Command 'docker') { Invoke-HHQuiet { docker info --format '{{.ServerVersion}}' 2>$null } } else { $null }
 if ($LASTEXITCODE -eq 0 -and $server) { Write-HHOk "running (server $server)" }
 else { Write-HHErr 'not running: start Docker Desktop or Rancher Desktop'; $failures++ }
 
