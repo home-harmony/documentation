@@ -36,6 +36,8 @@ flowchart TD
     subgraph DataStack["2. SAM Stack: familyledger-data-{env} (data-stream-template.yaml)"]
         EventBus["EventBridge Custom Bus\nfamilyledger-events-{env}"]
         ServiceRole["IAM Role: familyledger-service-role-{env}\n(dsql:DbConnect + events:PutEvents)"]
+        WorkerRole["IAM Role: familyledger-worker-role-{env}\n(dsql:DbConnect + events:PutEvents + SQS)"]
+        FxRole["IAM Role: familyledger-fx-fetcher-role-{env}\n(dsql:DbConnect)"]
         MigrateRole["IAM Role: familyledger-migration-runner-role-{env}\n(dsql:DbConnect + dsql:DbConnectAdmin)"]
         MigrateFn["Lambda: familyledger-migrate-{env}\n(ARM64 provided.al2023)"]
         MigrateRole --> MigrateFn
@@ -47,52 +49,82 @@ flowchart TD
         AccountsFn["Lambda: familyledger-accounts-service-{env}\n(DSQL_USER=familyledger_app)"]
         LedgerFn["Lambda: familyledger-ledger-service-{env}\n(DSQL_USER=familyledger_app)"]
         DebtFn["Lambda: familyledger-debt-planner-service-{env}\n(DSQL_USER=familyledger_app)"]
+        RecurringFn["Lambda: familyledger-recurring-service-{env}\n(DSQL_USER=familyledger_app)"]
+        BudgetFn["Lambda: familyledger-budget-service-{env}\n(DSQL_USER=familyledger_app)"]
+        PlanningFn["Lambda: familyledger-planning-service-{env}\n(DSQL_USER=familyledger_app)"]
         SnapQueue["SQS: familyledger-snapshot-events-{env}\n(+ DLQ, redrive after 5 receives)"]
-        SnapRule["EventBridge Rule (on imported bus)\nTransactionRecorded / Reversed / Deleted / LoanPaymentReversalLedgerized"]
+        SnapRule["EventBridge Rule (on imported bus)\nTransactionRecorded / Reversed / Deleted / *ReversalLedgerized"]
         SnapSchedules["EventBridge Scheduler\nnightly sweep 02:30 UTC\nmonth-end close 1st 00:10 UTC"]
         SnapshotFn["Lambda: familyledger-snapshot-worker-{env}\n(DSQL_USER=familyledger_app)"]
-        LedgerEvQueue["SQS: familyledger-ledger-events-{env}\n(+ DLQ) <- LoanPaymentRecorded / Reversed"]
+        LedgerEvQueue["SQS: familyledger-ledger-events-{env}\n(+ DLQ) <- LoanPayment* / RecurringPayment* / GoalContribution*"]
         LedgerEvFn["Lambda: familyledger-ledger-events-{env}\n(DSQL_USER=familyledger_app)"]
-        DebtEvQueue["SQS: familyledger-debt-events-{env}\n(+ DLQ) <- LoanPaymentLedgerized / ReversalLedgerized"]
+        DebtEvQueue["SQS: familyledger-debt-events-{env}\n(+ DLQ) <- LoanPayment*Ledgerized"]
         DebtSweep["EventBridge Scheduler\nrate(15 minutes) reconciliation_sweep"]
         DebtEvFn["Lambda: familyledger-debt-events-{env}\n(DSQL_USER=familyledger_app)"]
-        FutureFns["Sprint 6 Lambdas (B0 skeletons):\nrecurring, budget, planning;\nplanned S7: notif"]
+        RecEvQueue["SQS: familyledger-recurring-events-{env}\n(+ DLQ) <- RecurringPayment*Ledgerized"]
+        RecSweep["EventBridge Scheduler\nrate(15 minutes) reconciliation_sweep"]
+        RecEvFn["Lambda: familyledger-recurring-events-{env}\n(DSQL_USER=familyledger_app)"]
+        PlanEvQueue["SQS: familyledger-planning-events-{env}\n(+ DLQ) <- GoalContribution*Ledgerized"]
+        PlanSweep["EventBridge Scheduler\nrate(15 minutes) reconciliation_sweep"]
+        PlanEvFn["Lambda: familyledger-planning-events-{env}\n(DSQL_USER=familyledger_app)"]
+        FxFn["Lambda: familyledger-exchange-rate-fetcher-{env}\n(DSQL_USER=familyledger_fx_writer, daily 16:30 UTC)"]
+        FutureFns["Planned Sprint 7:\nnotification_service + budget scheduler"]
         HttpApi --> FamilyFn
         HttpApi --> AccountsFn
         HttpApi --> LedgerFn
         HttpApi --> DebtFn
+        HttpApi --> RecurringFn
+        HttpApi --> BudgetFn
+        HttpApi --> PlanningFn
         HttpApi -.-> FutureFns
         SnapRule --> SnapQueue --> SnapshotFn
         SnapSchedules --> SnapshotFn
         LedgerEvQueue --> LedgerEvFn
         DebtEvQueue --> DebtEvFn
         DebtSweep --> DebtEvFn
+        RecEvQueue --> RecEvFn
+        RecSweep --> RecEvFn
+        PlanEvQueue --> PlanEvFn
+        PlanSweep --> PlanEvFn
     end
 
     CoreStack -.->|"Fn::ImportValue (CognitoUserPoolId, CognitoWebClientId, CloudFrontUrl)"| ServicesStack
-    DataStack -.->|"Fn::ImportValue (ServiceRoleArn, EventBusName)"| ServicesStack
+    DataStack -.->|"Fn::ImportValue (ServiceRoleArn, WorkerRoleArn, FxFetcherRoleArn, EventBusName)"| ServicesStack
     DSQL -->|"DsqlClusterIdentifier param"| ServiceRole
+    DSQL -->|"DsqlClusterIdentifier param"| WorkerRole
+    DSQL -->|"DsqlClusterIdentifier param"| FxRole
     DSQL -->|"DsqlClusterIdentifier param"| MigrateRole
     MigrateFn -->|"DDL Migrations + Seed (admin)"| DSQL
     FamilyFn -->|"Read/Write OCC (familyledger_app)"| DSQL
     AccountsFn -->|"Read/Write OCC (familyledger_app)"| DSQL
     LedgerFn -->|"Read/Write OCC (familyledger_app)"| DSQL
     DebtFn -->|"Read/Write OCC (familyledger_app)"| DSQL
+    RecurringFn -->|"Read/Write OCC (familyledger_app)"| DSQL
+    BudgetFn -->|"Read/Write OCC (familyledger_app)"| DSQL
+    PlanningFn -->|"Read/Write OCC (familyledger_app)"| DSQL
+    FxFn -->|"SELECT/INSERT (familyledger_fx_writer)"| DSQL
     FamilyFn -->|"events:PutEvents"| EventBus
     AccountsFn -->|"events:PutEvents"| EventBus
     LedgerFn -->|"events:PutEvents"| EventBus
     DebtFn -->|"events:PutEvents"| EventBus
-    EventBus -->|"ledger / debt events"| SnapRule
-    EventBus -->|"LoanPayment*"| LedgerEvQueue
+    RecurringFn -->|"events:PutEvents"| EventBus
+    BudgetFn -->|"events:PutEvents"| EventBus
+    PlanningFn -->|"events:PutEvents"| EventBus
+    EventBus -->|"ledger / reversal events"| SnapRule
+    EventBus -->|"LoanPayment* / RecurringPayment* / GoalContribution*"| LedgerEvQueue
     EventBus -->|"LoanPayment*Ledgerized"| DebtEvQueue
+    EventBus -->|"RecurringPayment*Ledgerized"| RecEvQueue
+    EventBus -->|"GoalContribution*Ledgerized"| PlanEvQueue
     LedgerEvFn -->|"Read/Write OCC + PutEvents"| DSQL
     LedgerEvFn -->|"TransactionRecorded / *Ledgerized"| EventBus
     DebtEvFn -->|"Link tx + sweep OCC"| DSQL
     DebtEvFn -->|"Republish pending"| EventBus
+    RecEvFn -->|"Link tx + sweep OCC"| DSQL
+    RecEvFn -->|"Republish pending"| EventBus
+    PlanEvFn -->|"Link tx + sweep OCC"| DSQL
+    PlanEvFn -->|"Republish pending"| EventBus
     SnapshotFn -->|"Rebuild snapshots OCC (familyledger_app)"| DSQL
     SnapshotFn -->|"AccountBalanceSnapshotted"| EventBus
-    FutureFns -.->|"Read/Write OCC + PutEvents"| DSQL
-    FutureFns -.-> EventBus
 ```
 
 ### Complete AWS Resource Inventory
@@ -107,25 +139,29 @@ flowchart TD
 | **SAM `core`** (`template.yaml`) | `FamilyLedgerSpaBucketPolicy` + `FamilyLedgerCdnOac` | `BucketPolicy` + `OriginAccessControl` | SigV4 OAC restricting `s3:GetObject` to CloudFront | **$0.00** |
 | **SAM `core`** (`template.yaml`) | `FamilyLedgerCdn` | `AWS::CloudFront::Distribution` | Edge HTTPS CDN with `403`/`404` $\rightarrow$ `/index.html` SPA fallback | **$0.00** |
 | **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerEventBus` (`familyledger-events-{env}`) | `AWS::Events::EventBus` | Custom domain event bus replacing Kinesis Data Streams ([`ADR-0017`](../decisions/0017-cdc-and-event-publishing-strategies.md)) | **$0.00** |
-| **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerServiceRole` (`familyledger-service-role-{env}`) | `AWS::IAM::Role` | Least-privilege microservice Lambda role (`dsql:DbConnect` + `events:PutEvents`) | **$0.00** |
+| **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerServiceRole` (`familyledger-service-role-{env}`) | `AWS::IAM::Role` | Least-privilege HTTP microservice Lambda role (`dsql:DbConnect` + `events:PutEvents`) | **$0.00** |
+| **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerWorkerRole` (`familyledger-worker-role-{env}`) | `AWS::IAM::Role` | Least-privilege SQS/Scheduler worker Lambda role (`dsql:DbConnect` + `events:PutEvents`, plus inline SQS consume policies) | **$0.00** |
+| **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerFxFetcherRole` (`familyledger-fx-fetcher-role-{env}`) | `AWS::IAM::Role` | Dedicated FX fetcher role (`dsql:DbConnect` as `familyledger_fx_writer` + DLQ `sqs:SendMessage`, no `events:PutEvents`) | **$0.00** |
 | **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerMigrationRunnerRole` (`familyledger-migration-runner-role-{env}`) | `AWS::IAM::Role` | Schema migration role (`dsql:DbConnect` + `dsql:DbConnectAdmin`) | **$0.00** |
-| **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerMigrateRunnerFunction` (`familyledger-migrate-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda (`provided.al2023`) executing `44` embedded DSQL migrations, `CALL sys.wait_for_job`, `16` system categories seed, and `11` system loan kinds seed | **$0.00** |
-| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerApi` (stage `{env}`) | `AWS::Serverless::HttpApi` | HTTP API front-door with `CognitoJwtAuthorizer` + `X-Family-Id` CORS (`37` routes across `4` services) | **$0.00** |
+| **SAM `data`** (`data-stream-template.yaml`) | `FamilyLedgerMigrateRunnerFunction` (`familyledger-migrate-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda (`provided.al2023`) executing `48` embedded DSQL migrations (`30` async indexes), `CALL sys.wait_for_job`, `16` system categories seed, and `11` system loan kinds seed | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerApi` (stage `{env}`) | `AWS::Serverless::HttpApi` | HTTP API front-door with `CognitoJwtAuthorizer` + `X-Family-Id` CORS (`61` routes across `7` services) | **$0.00** |
 | **SAM `services`** (`services-template.yaml`) | `FamilyLedgerFamilyServiceFunction` (`familyledger-family-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `9` Identity/Family endpoints (`Role::Guest`, `member_id`/`permissions`) as `DSQL_USER=familyledger_app` | **$0.00** |
 | **SAM `services`** (`services-template.yaml`) | `FamilyLedgerAccountsServiceFunction` (`familyledger-accounts-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `6` Payment Accounts & Monthly Snapshots endpoints (`ADR-0006`) as `DSQL_USER=familyledger_app` | **$0.00** |
-| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerLedgerServiceFunction` (`familyledger-ledger-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `9` Categories & Immutable Ledger endpoints (`ADR-0002`, `ADR-0012`, `ADR-0015`) as `DSQL_USER=familyledger_app` | **$0.00** |
-| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerDebtPlannerServiceFunction` (`familyledger-debt-planner-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `13` Debt Planner endpoints (`loan-kinds`, `loans`, `payments`, `reverse`, `repayment-plan/generate`, `ADR-0007`/`0008`/`0009`) as `DSQL_USER=familyledger_app` | **$0.00** |
-| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerSnapshotWorkerFunction` (`familyledger-snapshot-worker-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda (no HTTP routes) rebuilding watermarked `AccountBalanceSnapshot`s from the full ledger on ledger events, a nightly sweep and the month-end close (`ADR-0006`). Reuses `ServiceRoleArn` as `DSQL_USER=familyledger_app` | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerLedgerServiceFunction` (`familyledger-ledger-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `10` Categories, Immutable Ledger & Exchange Rate lookup endpoints (`ADR-0002`, `ADR-0012`, `ADR-0015`) as `DSQL_USER=familyledger_app` | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerDebtPlannerServiceFunction` (`familyledger-debt-planner-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `16` Debt Planner endpoints (`loan-kinds`, `loans`, `link`/`unlink`, `payments`, `reverse`, `repayment-plan*`, `ADR-0007`/`0008`/`0009`/`0014`) as `DSQL_USER=familyledger_app` | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerRecurringServiceFunction` (`familyledger-recurring-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `8` Recurring Payments & loan-bound insurance endpoints (`ADR-0010`) as `DSQL_USER=familyledger_app` | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerBudgetServiceFunction` (`familyledger-budget-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `4` Monthly Budget & True Disposable Surplus endpoints (`ADR-0013`) as `DSQL_USER=familyledger_app` | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerPlanningServiceFunction` (`familyledger-planning-service-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda serving `8` Savings Goals & contributions endpoints (`SG-01..36`) as `DSQL_USER=familyledger_app` | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerSnapshotWorkerFunction` (`familyledger-snapshot-worker-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda (no HTTP routes) rebuilding watermarked `AccountBalanceSnapshot`s from the full ledger on ledger/reversal events, a nightly sweep and month-end close (`ADR-0006`). Runs under `WorkerRoleArn` as `DSQL_USER=familyledger_app` | **$0.00** |
 | **SAM `services`** (`services-template.yaml`) | `SnapshotEventsQueue` (`familyledger-snapshot-events-{env}`) + `SnapshotEventsDeadLetterQueue` (`…-dlq-{env}`) | `AWS::SQS::Queue` ×2 | Standard queue (visibility 720 s, SSE) feeding the worker with batch 10 / 5 s window / `ReportBatchItemFailures` / max concurrency 2; DLQ after 5 receives, 14-day retention | **$0.00** |
-| **SAM `services`** (`services-template.yaml`) | `SnapshotLedgerEventsRule` + `SnapshotEventsQueuePolicy` | `AWS::Events::Rule` + `AWS::SQS::QueuePolicy` | Routes `familyledger.ledger_service` / `familyledger.ledger_events` `TransactionRecorded` / `TransactionReversed` / `TransactionDeleted` / `LoanPaymentReversalLedgerized` to `SnapshotEventsQueue` | **$0.00** |
-| **SAM `services`** (`services-template.yaml`) | `familyledger-snapshot-sweep-{env}` + `familyledger-snapshot-month-close-{env}` | `AWS::Scheduler::Schedule` ×2 (SAM `ScheduleV2`, auto-generated invoke role) | `cron(30 2 * * ? *)` → `{"job":"nightly_sweep"}`; `cron(10 0 1 * ? *)` → `{"job":"month_end_close"}` (UTC, after the 6-minute watermark lag) | **$0.00** |
-| **SAM `services`** (`services-template.yaml`) | `SnapshotWorkerQueueConsumePolicy` (`familyledger-snapshot-worker-sqs-{env}`) | `AWS::IAM::Policy` | Adds `sqs:ReceiveMessage`/`DeleteMessage`/`GetQueueAttributes`/`ChangeMessageVisibility` on `SnapshotEventsQueue` to `familyledger-service-role-{env}` | **$0.00** |
-| **SAM `services`** (`services-template.yaml`) | `SnapshotEventsDlqAlarm` | `AWS::CloudWatch::Alarm` | Fires when any message lands in `SnapshotEventsDeadLetterQueue` (the nightly sweep self-heals) | **$0.00** (free tier: 10 alarms) |
-| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerLedgerEventsFunction` (`familyledger-ledger-events-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda (`ledger_events` bin) creating idempotent `loan_payment` / standalone `Reversal` transactions on `LoanPaymentRecorded` / `LoanPaymentReversed` (`ADR-0009`) | **$0.00** |
-| **SAM `services`** (`services-template.yaml`) | `LedgerEventsQueue` + `LedgerEventsDeadLetterQueue` + `LedgerLoanPaymentEventsRule` + `LedgerEventsQueuePolicy` + `LedgerEventsQueueConsumePolicy` | SQS ×2 + Rule + Policies | Standard queue (visibility 180 s, 14-day DLQ) fed by `familyledger.debt_planner_service` / `debt_events` `LoanPaymentRecorded` / `LoanPaymentReversed`; grants SQS consume to `ServiceRole` | **$0.00** |
-| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerDebtEventsFunction` (`familyledger-debt-events-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda (`debt_events` bin) linking `LoanPaymentLedgerized` / `LoanPaymentReversalLedgerized` and running `{"job":"reconciliation_sweep"}` every 15 min (`ADR-0009`) | **$0.00** |
-| **SAM `services`** (`services-template.yaml`) | `DebtEventsQueue` + `DebtEventsDeadLetterQueue` + `DebtLedgerEventsRule` + `familyledger-debt-sweep-{env}` + `DebtEventsQueuePolicy` + `DebtEventsQueueConsumePolicy` | SQS ×2 + Rule + `ScheduleV2` + Policies | Standard queue (visibility 360 s, 14-day DLQ) fed by `familyledger.ledger_events` `LoanPaymentLedgerized` / `LoanPaymentReversalLedgerized` + `rate(15 minutes)` sweep schedule | **$0.00** |
-| **SAM `services`** (`services-template.yaml`) | `LedgerEventsDlqAlarm` + `DebtEventsDlqAlarm` + `DebtStalePendingPaymentsAlarm` | `AWS::CloudWatch::Alarm` ×3 | Alerts on any DLQ message or `StalePendingLoanPayments > 0` (`FamilyLedger/Debt` EMF metric for items pending `> 1h`) | **$0.00** (free tier: 10 alarms) |
+| **SAM `services`** (`services-template.yaml`) | `SnapshotLedgerEventsRule` + `SnapshotEventsQueuePolicy` | `AWS::Events::Rule` + `AWS::SQS::QueuePolicy` | Routes `familyledger.ledger_service` / `familyledger.ledger_events` `TransactionRecorded` / `TransactionReversed` / `TransactionDeleted` / `*ReversalLedgerized` to `SnapshotEventsQueue` | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `familyledger-snapshot-sweep-{env}` + `familyledger-snapshot-month-close-{env}` | `AWS::Scheduler::Schedule` ×2 (SAM `ScheduleV2`) | `cron(30 2 * * ? *)` → `{"job":"nightly_sweep"}`; `cron(10 0 1 * ? *)` → `{"job":"month_end_close"}` (UTC, after the 6-minute watermark lag) | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerLedgerEventsFunction` (`familyledger-ledger-events-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda (`ledger_events` bin) creating idempotent `loan_payment` / `expense` / `transfer` / standalone `Reversal` transactions on debt, recurring, and goal events (`ADR-0009`) | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `LedgerEventsQueue` + `LedgerEventsDeadLetterQueue` + `LedgerLoanPaymentEventsRule` + policies | SQS ×2 + Rule + Policies | Standard queue (visibility 180 s, 14-day DLQ) fed by `LoanPayment*`, `RecurringPayment*`, and `GoalContribution*` events; grants SQS consume to `WorkerRole` | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerDebtEventsFunction`, `FamilyLedgerRecurringEventsFunction`, `FamilyLedgerPlanningEventsFunction` | `AWS::Serverless::Function` ×3 | ARM64 Rust Lambdas (`debt_events`, `recurring_events`, `planning_events`) linking `*Ledgerized` / `*ReversalLedgerized` transactions and running 15-min reconciliation sweeps | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `DebtEventsQueue`/`RecurringEventsQueue`/`PlanningEventsQueue` + DLQs + rules + `rate(15 minutes)` sweep schedules | SQS ×6 + Rules ×3 + `ScheduleV2` ×3 + Policies | Standard queues (visibility 360 s, 14-day DLQs) fed by `familyledger.ledger_events` `*Ledgerized` events + 15-min sweep schedules | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | `FamilyLedgerExchangeRateFetcherFunction` (`familyledger-exchange-rate-fetcher-{env}`) | `AWS::Serverless::Function` | ARM64 Rust Lambda fetching daily BNM + ECB/Frankfurter rates as `DSQL_USER=familyledger_fx_writer` (`cron(30 16 * * ? *)` UTC, async retries = 2, DLQ) | **$0.00** |
+| **SAM `services`** (`services-template.yaml`) | **14 CloudWatch Alarms** (`SnapshotEventsDlqAlarm`, `LedgerEventsDlqAlarm`, 3× `Debt*`, 3× `Recurring*`, 3× `Planning*`, 3× `ExchangeRate*`) | `AWS::CloudWatch::Alarm` ×14 | Alerts on any DLQ message, stale pending items `> 1h`, exhausted ledgerization attempts (`>= 1`), or failed FX provider fetches | **$0.00** for first 10 alarms (AWS Free Tier); **~$0.40/mo** for 4 additional alarms (`$0.10`/alarm/mo) |
 | **SAM CLI Managed** | `aws-sam-cli-managed-default` | CloudFormation + S3 | Shared SAM deployment staging bucket (`resolve_s3 = true`) | **$0.00** |
 
 > [!NOTE]
@@ -237,11 +273,13 @@ When pulling changes onto a workstation or CI runner that has **Docker**, **AWS 
    ```
 2. **Step B — Docker (or Rancher Desktop) PostgreSQL 16 Layer 2a Full Integration Suite (every `#[ignore]` test)**:
    ```bash
-   # Requires Docker Desktop / daemon running (migrations_pg 46 migrations / 28 indexes / 16 categories / 11 loan kinds,
-   # infrastructure *_pg repos, plus ledger_events_pg and debt_events_pg end-to-end choreography tests)
+   # Requires Docker Desktop / daemon running (migrations_pg 48 migrations / 30 indexes / 16 categories / 11 loan kinds,
+   # infrastructure *_pg repos, plus ledger_events_pg, debt_events_pg, recurring_events_pg, planning_events_pg)
    cargo test -p infrastructure -- --ignored --test-threads=1
    cargo test -p ledger_service --test ledger_events_pg -- --ignored --test-threads=1
    cargo test -p debt_planner_service --test debt_events_pg -- --ignored --test-threads=1
+   cargo test -p recurring_service --test recurring_events_pg -- --ignored --test-threads=1
+   cargo test -p planning_service --test planning_events_pg -- --ignored --test-threads=1
    # Optional: refresh offline SQLx metadata if sqlx::query!/query_as! queries changed
    cargo sqlx prepare --workspace -- --all-targets
    ```
@@ -256,7 +294,7 @@ When pulling changes onto a workstation or CI runner that has **Docker**, **AWS 
    sam validate -t data-stream-template.yaml --lint
    sam validate -t services-template.yaml --lint
    ```
-5. **Step E — Cross-Compile All 13 ARM64 Lambda Binaries (`provided.al2023`, 11 packages)**:
+5. **Step E — Cross-Compile All 15 ARM64 Lambda Binaries (`provided.al2023`, 11 packages)**:
    ```bash
    cd ../..
    cargo lambda build --release --arm64 --package migrate_runner
@@ -265,9 +303,9 @@ When pulling changes onto a workstation or CI runner that has **Docker**, **AWS 
    cargo lambda build --release --arm64 --package accounts_service
    cargo lambda build --release --arm64 --package ledger_service        # outputs ledger_service + ledger_events
    cargo lambda build --release --arm64 --package debt_planner_service  # outputs debt_planner_service + debt_events
-   cargo lambda build --release --arm64 --package recurring_service     # Sprint 6 B0 skeleton (501 until B1)
-   cargo lambda build --release --arm64 --package budget_service        # Sprint 6 B0 skeleton (501 until B3)
-   cargo lambda build --release --arm64 --package planning_service      # Sprint 6 B0 skeleton (501 until B5)
+   cargo lambda build --release --arm64 --package recurring_service     # outputs recurring_service + recurring_events
+   cargo lambda build --release --arm64 --package budget_service
+   cargo lambda build --release --arm64 --package planning_service      # outputs planning_service + planning_events
    cargo lambda build --release --arm64 --package snapshot_worker
    cargo lambda build --release --arm64 --package exchange_rate_fetcher
    ```
@@ -457,8 +495,8 @@ aws lambda invoke `
   target/migrate-response.json
 
 Get-Content target/migrate-response.json
-# Expected on fresh cluster (Sprint 4 baseline):
-# {"message":"Schema migrations completed successfully","total_migrations":46,"applied_now":46,"already_applied":0,"active_async_jobs":0}
+# Expected on fresh cluster (Sprint 6 baseline):
+# {"message":"Schema migrations completed successfully","total_migrations":48,"applied_now":48,"already_applied":0,"active_async_jobs":0}
 # CloudWatch structured logs also report seeded_categories: 16 and seeded_loan_kinds: 11.
 
 Remove-Item target/migrate-response.json -Force
@@ -551,6 +589,9 @@ GRANT SELECT, INSERT ON TABLE exchange_rates TO familyledger_fx_writer;
 -- Append-only tables for familyledger_app (SELECT + INSERT only; no UPDATE/DELETE)
 GRANT SELECT, INSERT ON TABLE debt_repayment_plans TO familyledger_app;
 
+-- Draft budget envelope replace-all (`PUT /budget/{year}/{month}/envelopes`; active budgets reject edits in domain)
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE budget_envelopes TO familyledger_app;
+
 -- Mutable / soft-deletable domain tables & idempotent snapshot/choreography upserts (never grant privileges on _sqlx_migrations)
 -- Note: recurring_payment_records and goal_contributions receive ledger IDs/reversals via UPDATE since Sprint 6 B0.
 GRANT SELECT, INSERT, UPDATE ON TABLE
@@ -567,7 +608,6 @@ GRANT SELECT, INSERT, UPDATE ON TABLE
   recurring_payments,
   recurring_payment_records,
   budget_monthly_budgets,
-  budget_envelopes,
   planning_savings_goals,
   goal_contributions
 TO familyledger_app;
@@ -596,7 +636,7 @@ unset PGPASSWORD   # Bash / Zsh
 
 ### Step 6: Build Service Lambdas (ARM64) & Deploy the Services Stack (`familyledger-services-{env}`)
 
-Compiles every microservice crate configured in `services-template.yaml` and deploys `FamilyLedgerApi` + service functions importing `core` and `data` stack exports. The same stack also creates `snapshot_worker`, `ledger_events`, `debt_events` and `exchange_rate_fetcher` with their SQS queues, DLQs, EventBridge rules, Scheduler schedules (`snapshot-sweep`, `snapshot-month-close`, `debt-sweep`, `exchange-rate-fetch`), and alarms (see [§4.7](#47-snapshot-worker-operations-snapshot_worker), [§4.8](#48-debt-choreography-dlqs--reconciliation-sweep-operations-ledger_events--debt_events) and [§4.9](#49-exchange-rate-fetcher-operations-exchange_rate_fetcher)). Run [Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-role-familyledger_app) first: workers write `account_balance_snapshots`, `ledger_transactions`, `debt_loan_payments` and `exchange_rates` as `familyledger_app` and need the table grants.
+Compiles every microservice crate configured in `services-template.yaml` and deploys `FamilyLedgerApi` + service functions importing `core` and `data` stack exports. The same stack also creates `snapshot_worker`, `ledger_events`, `debt_events`, `recurring_events`, `planning_events`, and `exchange_rate_fetcher` with their SQS queues, DLQs, EventBridge rules, Scheduler schedules (`snapshot-sweep`, `snapshot-month-close`, `debt-sweep`, `recurring-sweep`, `planning-sweep`, `exchange-rate-fetch`), and alarms (see [§4.7](#47-snapshot-worker-operations-snapshot_worker), [§4.8](#48-choreography-dlqs--reconciliation-sweep-operations-ledger_events-debt_events-recurring_events--planning_events) and [§4.9](#49-exchange-rate-fetcher-operations-exchange_rate_fetcher)). Run [Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-roles-familyledger_app--familyledger_fx_writer) first: workers write `account_balance_snapshots`, `ledger_transactions`, `debt_loan_payments`, `recurring_payment_records`, `goal_contributions`, and `exchange_rates` and need the table grants (including `DELETE` on `budget_envelopes` for draft replace-all).
 
 ```powershell
 Set-Location $BACKEND_DIR
@@ -962,7 +1002,18 @@ Sprint 5 B0 (2026-12-10, `IMP-0`) changed existing migrations **in place** befor
 >
 > **Deploy backend and SPA together.** The API now answers `paid_date` / `opened_date` / `has_negative_amortization` and rejects unknown request fields with `400 INVALID_JSON`; a Sprint 4 SPA build breaks against it.
 >
-> **Grant `INSERT` on `exchange_rates` (Sprint 5 B3).** The new `exchange_rate_fetcher` stores rates as `familyledger_app`; Sprint 4 grants gave that table `SELECT` only. As `admin`, before deploying `services`: `GRANT INSERT ON TABLE exchange_rates TO familyledger_app;` (Step 5 already includes it for new environments). Build the extra package with `cargo lambda build --release --arm64 --package exchange_rate_fetcher`; see §4.9.
+> **Grant `INSERT` on `exchange_rates` (Sprint 5 B3).** The new `exchange_rate_fetcher` stores rates as `familyledger_fx_writer` (previously `familyledger_app`); Step 5 already includes the dedicated role and grants for new environments. Build the extra package with `cargo lambda build --release --arm64 --package exchange_rate_fetcher`; see §4.9.
+
+### 4.4C Upgrading a Sprint 5 Environment to Sprint 6
+
+Sprint 6 B0–B5 (`IMP-0`) edited existing baseline migrations in place and added two async indexes (`20261214000001_idx_recurring_records_pending_ledger.sql` and `20261215000001_idx_goal_contributions_pending_ledger.sql`). Total: **48** migrations / **30** async indexes.
+
+- **In-place schema changes:** `recurring_payments.payment_account_id` `NOT NULL`, `idx_recurring_linked_loan` filtered with `deleted_at IS NULL`, `recurring_payment_records` and `goal_contributions` ledger/reversal/sweep columns, `budget_monthly_budgets.created_by`, `budget_envelopes.kind` (`committed`/`discretionary`), `ledger_transactions.source_type`/`source_id`, and `debt_repayment_plans.extra_budget_source`.
+- **New `DELETE` grant on `budget_envelopes`:** `PUT /budget/{year}/{month}/envelopes` replaces draft envelopes via `DELETE FROM budget_envelopes ...` + `INSERT`. Step 5 now grants `SELECT, INSERT, UPDATE, DELETE ON TABLE budget_envelopes TO familyledger_app;` (all other 15 mutable tables keep `SELECT, INSERT, UPDATE` only).
+- **New services & choreography:** `recurring_service` (+ `recurring_events`), `budget_service`, and `planning_service` (+ `planning_events`) — **11** packages / **15** ARM64 binaries total.
+
+> [!IMPORTANT]
+> **Dev schema recreation required (one-time, dev only).** Drain `LedgerEventsQueue` / `DebtEventsQueue` (and DLQs), then recreate the schema (new cluster or drop every table + `_sqlx_migrations` as in §4.4), run `migrate_runner` expecting `"total_migrations":48,"applied_now":48,"already_applied":0,"active_async_jobs":0`, apply Step 5 grants (including `DELETE` on `budget_envelopes`), build all 11 packages (15 binaries), and deploy `services`. Verify with [`smoke-tests.md` §2E](./smoke-tests.md#2e-sprint-6-recurring-payments-loan-bound-insurance-monthly-budget-tds--savings-goals).
 
 ### 4.5 Clean 3-Stack Recreation (Preserving Existing Aurora DSQL Cluster)
 
@@ -976,7 +1027,7 @@ sam delete --stack-name "familyledger-data-$ENV"     --region $REGION --no-promp
 # (Empty S3 SPA bucket if non-empty — see Section 5.2)
 sam delete --stack-name "familyledger-core-$ENV"     --region $REGION --no-prompts
 
-# 2. Rebuild all 13 ARM64 Lambdas (across 11 workspace packages)
+# 2. Rebuild all 15 ARM64 Lambdas (across 11 workspace packages)
 Set-Location $BACKEND_DIR
 cargo lambda build --release --arm64 --package cognito_pre_signup
 cargo lambda build --release --arm64 --package migrate_runner
@@ -1007,7 +1058,7 @@ sam delete --stack-name "familyledger-data-$ENV"     --region "$REGION" --no-pro
 # (Empty the S3 SPA bucket first if non-empty — see §5.2)
 sam delete --stack-name "familyledger-core-$ENV"     --region "$REGION" --no-prompts
 
-# 2. Rebuild all 13 ARM64 Lambdas (across 11 workspace packages)
+# 2. Rebuild all 15 ARM64 Lambdas (across 11 workspace packages)
 cd "$BACKEND_DIR"
 for pkg in cognito_pre_signup migrate_runner family_service accounts_service ledger_service debt_planner_service recurring_service budget_service planning_service snapshot_worker exchange_rate_fetcher; do
   cargo lambda build --release --arm64 --package "$pkg"
@@ -1031,9 +1082,15 @@ After recreation, re-run Step 7 (`backend/.env.{env}` sync — `COGNITO_USER_POO
   - `aws logs tail "/aws/lambda/familyledger-accounts-service-$ENV" --since 30m --follow --region $REGION`
   - `aws logs tail "/aws/lambda/familyledger-ledger-service-$ENV" --since 30m --follow --region $REGION`
   - `aws logs tail "/aws/lambda/familyledger-debt-planner-service-$ENV" --since 30m --follow --region $REGION`
+  - `aws logs tail "/aws/lambda/familyledger-recurring-service-$ENV" --since 30m --follow --region $REGION`
+  - `aws logs tail "/aws/lambda/familyledger-budget-service-$ENV" --since 30m --follow --region $REGION`
+  - `aws logs tail "/aws/lambda/familyledger-planning-service-$ENV" --since 30m --follow --region $REGION`
   - `aws logs tail "/aws/lambda/familyledger-ledger-events-$ENV" --since 30m --follow --region $REGION`
   - `aws logs tail "/aws/lambda/familyledger-debt-events-$ENV" --since 30m --follow --region $REGION`
+  - `aws logs tail "/aws/lambda/familyledger-recurring-events-$ENV" --since 30m --follow --region $REGION`
+  - `aws logs tail "/aws/lambda/familyledger-planning-events-$ENV" --since 30m --follow --region $REGION`
   - `aws logs tail "/aws/lambda/familyledger-snapshot-worker-$ENV" --since 30m --follow --region $REGION`
+  - `aws logs tail "/aws/lambda/familyledger-exchange-rate-fetcher-$ENV" --since 30m --follow --region $REGION`
 - **Inspect Async Index Jobs on DSQL**: Connect via `psql` and run `SELECT * FROM sys.jobs;`
 - **Cognito JWT Validation**: API Gateway's `CognitoJwtAuthorizer` checks `aud = CognitoWebAppClientId`, so HTTP clients must present Cognito **`IdToken`** (not `AccessToken`).
 - **API Gateway Stage Prefix**: `lambda_http` passes `/{env}/...` paths to Axum; all HTTP Lambdas strip the leading stage segment via `api::auth::strip_apigw_stage_prefix`.
@@ -1042,6 +1099,7 @@ After recreation, re-run Step 7 (`backend/.env.{env}` sync — `COGNITO_USER_POO
 | Symptom | Likely cause | Fix |
 | :--- | :--- | :--- |
 | `42501 permission denied for table account_balance_snapshots` | Missing `UPDATE` grant (see [§4.4](#44-upgrading-an-existing-sprint-23-environment-to-sprint-4)) | Run `GRANT UPDATE ON TABLE account_balance_snapshots TO familyledger_app;` as `admin` |
+| `42501 permission denied for table budget_envelopes` | Missing `DELETE` grant for draft envelope replace-all (see [Step 5](#step-5-bootstrap-least-privilege-aurora-dsql-roles-familyledger_app--familyledger_fx_writer)) | Run `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE budget_envelopes TO familyledger_app;` as `admin` |
 | `400 INVALID_JSON` when inviting or changing a role to `"other"` | Client still sends the pre-Sprint 3 role name | Send `"guest"`; deploy the current SPA |
 | `401 Unauthorized` before the Lambda runs | Sent a Cognito `AccessToken`, or `API_URL` is stale | Send the `IdToken` (`email_verified = true`); refresh `API_URL` from the `services` stack outputs |
 | `404` instead of `405` on `PUT /transactions/{id}` | Older `services-template.yaml` without the explicit route | Redeploy `services` from the current template |
@@ -1053,13 +1111,13 @@ After recreation, re-run Step 7 (`backend/.env.{env}` sync — `COGNITO_USER_POO
 | `services` deploy fails with `iam:PassRole … scheduler.amazonaws.com` | Deployer policy predates Sprint 3 | Add `scheduler.amazonaws.com` to the `PassRole` condition ([§2.2](#22-deployer-iam-permissions)) |
 | Worker log shows `MonthNotClosed` after a manual `{"job":"month_end_close"}` | Invoked within the first `WATERMARK_LAG` (6 min) of a UTC month (ADR-0006 D7) | Expected; re-run after 00:06 UTC or let the 00:10 schedule do it |
 | `SnapshotEventsDlqAlarm` in `ALARM` | Worker failed one message 5 times (DSQL outage, bad payload) | Read worker logs; balances stay exact anyway and the nightly sweep repairs snapshots. Redrive or purge the DLQ (§4.7) |
-| `LedgerEventsDlqAlarm` / `DebtEventsDlqAlarm` in `ALARM` | Choreography consumer (`ledger_events` or `debt_events`) failed 5 times | Inspect logs for the failing function, verify DB grants (`debt_loan_payments`, `ledger_transactions`), fix root cause, then redrive DLQ or trigger `{"job":"reconciliation_sweep"}` (§4.8) |
-| `DebtStalePendingPaymentsAlarm` in `ALARM` | One or more loan payments or reversals stayed unlinked (`pending`) for `> 1h` | Run manual sweep `{"job":"reconciliation_sweep"}` and inspect `LedgerEventsQueue` / `DebtEventsQueue` DLQs (§4.8) |
-| `DebtStalePendingPaymentsAlarm` in `INSUFFICIENT_DATA` | The sweep emitted no metric for 30 min (schedule disabled, Lambda failing before EMF) | Check `familyledger-debt-sweep-{env}` and `debt_events` logs (§4.8) |
-| `DebtFailedLoanPaymentLedgerizationsAlarm` in `ALARM` | A payment used up its `8` republishes and got `ledger_failed_at` (`ledger_status: "failed"`) | Follow the failed-ledgerization runbook in §4.8: restore the cause and reset that payment, or reverse it |
-| Loan payment returns `500` or fails FK on `debt_loan_payments` | Cluster still running pre-Sprint 4 schema (`payment_due_day` or new columns missing) | Re-create dev schema cleanly (§4.4) and run `migrate_runner` (`44` migrations) + `familyledger_app` grants |
+| `LedgerEventsDlqAlarm` / `DebtEventsDlqAlarm` / `RecurringEventsDlqAlarm` / `PlanningEventsDlqAlarm` in `ALARM` | Choreography consumer (`ledger_events`, `debt_events`, `recurring_events`, or `planning_events`) failed 5 times | Inspect logs for the failing function, verify DB grants (`debt_loan_payments`, `recurring_payment_records`, `goal_contributions`, `ledger_transactions`), fix root cause, then redrive DLQ or trigger `{"job":"reconciliation_sweep"}` (§4.8) |
+| `DebtStalePendingPaymentsAlarm` / `RecurringStalePendingRecordsAlarm` / `PlanningStalePendingContributionsAlarm` in `ALARM` | One or more items or reversals stayed unlinked (`pending`) for `> 1h` | Run manual sweep `{"job":"reconciliation_sweep"}` on the affected worker and inspect `LedgerEventsQueue` and the matching consumer DLQ (§4.8) |
+| `DebtStalePendingPaymentsAlarm` / `RecurringStalePendingRecordsAlarm` / `PlanningStalePendingContributionsAlarm` in `INSUFFICIENT_DATA` | The sweep emitted no metric for 30 min (schedule disabled, Lambda failing before EMF) | Check the matching `-sweep-{env}` schedule and `debt_events` / `recurring_events` / `planning_events` logs (§4.8) |
+| `DebtFailedLoanPaymentLedgerizationsAlarm` / `RecurringFailedRecordLedgerizationsAlarm` / `PlanningFailedContributionLedgerizationsAlarm` in `ALARM` | An item used up its `8` republishes and got `ledger_failed_at` (`ledger_status: "failed"`) | Follow the failed-ledgerization runbook in §4.8: restore the cause and reset that row, or reverse it |
+| Loan payment / recurring / budget / goal request returns `500` or fails FK/CHECK | Cluster still running pre-Sprint 6 schema | Re-create dev schema cleanly (§4.4C) and run `migrate_runner` (`48` migrations) + Step 5 grants |
 
-`familyledger-services-{env}` is stateless: deleting or rolling it back removes only API Gateway, the Lambdas, the worker queues/DLQs/EventBridge rules/schedules, and inline SQS IAM policies, never Cognito, S3, CloudFront, the EventBridge bus, or database data. Messages still in the SQS queues are lost on delete; nightly snapshot sweeps and the 15-minute `debt_events` reconciliation sweep rebuild/republish any missed events automatically.
+`familyledger-services-{env}` is stateless: deleting or rolling it back removes only API Gateway, the Lambdas, the worker queues/DLQs/EventBridge rules/schedules, and inline SQS IAM policies, never Cognito, S3, CloudFront, the EventBridge bus, or database data. Messages still in the SQS queues are lost on delete; nightly snapshot sweeps and the 15-minute `debt_events` / `recurring_events` / `planning_events` reconciliation sweeps rebuild/republish any missed events automatically.
 
 ### 4.7 Snapshot Worker Operations (`snapshot_worker`)
 
@@ -1109,53 +1167,61 @@ aws scheduler list-schedules --name-prefix "familyledger-snapshot-" --region "$R
 aws lambda list-event-source-mappings --function-name "familyledger-snapshot-worker-$ENV" --region "$REGION" --query "EventSourceMappings[].{State:State,Batch:BatchSize}"
 ```
 
-### 4.8 Debt Choreography, DLQs & Reconciliation Sweep Operations (`ledger_events` & `debt_events`)
+### 4.8 Choreography, DLQs & Reconciliation Sweep Operations (`ledger_events`, `debt_events`, `recurring_events` & `planning_events`)
 
-Loan payments (`POST /loans/{id}/payments`) and reversals (`POST /loans/{id}/payments/{payment_id}/reverse`) commit synchronously in `debt_planner_service` and ledgerize asynchronously across `ledger_events` and `debt_events` (ADR-0009). If an EventBridge publish is dropped after commit or messages arrive out of order (reversal before payment ledgerization), the 15-minute scheduler job (`{"job":"reconciliation_sweep"}`) repairs items older than 10 minutes and emits CloudWatch EMF metrics under namespace `FamilyLedger/Debt`: `PendingLoanPayments`, `StalePendingLoanPayments` and `FailedLoanPaymentLedgerizations` (`LN-51`).
+Loan payments (`POST /loans/{id}/payments`), recurring payment records (`POST /recurring/{id}/records`), linked goal contributions (`POST /goals/{id}/contributions` when `source_account_id` and `goal.linked_account_id` are both set), and their reversals commit synchronously in their owning HTTP service and ledgerize asynchronously across `ledger_events` and the matching context worker (`debt_events`, `recurring_events`, `planning_events`; ADR-0009, `LN-51`, `RC-33..34`, `SG-35..36`). If an EventBridge publish is dropped after commit or messages arrive out of order (reversal before original ledgerization), each worker's 15-minute scheduler job (`{"job":"reconciliation_sweep"}`) repairs items older than 10 minutes and emits CloudWatch EMF metrics:
+- `FamilyLedger/Debt`: `PendingLoanPayments`, `StalePendingLoanPayments`, `FailedLoanPaymentLedgerizations`
+- `FamilyLedger/Recurring`: `PendingRecurringRecords`, `StalePendingRecurringRecords`, `FailedRecurringRecordLedgerizations`
+- `FamilyLedger/Planning`: `PendingGoalContributions`, `StalePendingGoalContributions`, `FailedGoalContributionLedgerizations`
 
 | Trigger | Input | What it does |
 | :--- | :--- | :--- |
-| `LedgerEventsQueue` → `familyledger-ledger-events-{env}` | `LoanPaymentRecorded`, `LoanPaymentReversed` | Creates idempotent `loan_payment` (key = `derive_loan_payment_idempotency_key(family_id, payment_id)`, `LD-28`) or standalone `Reversal` (key = `derive_reversal_idempotency_key`). Publishes `TransactionRecorded` + `LoanPaymentLedgerized` on every delivery, duplicates included (`LD-29`), or `LoanPaymentReversalLedgerized`. Reversal before original ledgerization acks without failure for sweep retry. |
-| `DebtEventsQueue` → `familyledger-debt-events-{env}` | `LoanPaymentLedgerized`, `LoanPaymentReversalLedgerized` | Sets `linked_transaction_id` or `reversal_transaction_id` once (`WHERE ... IS NULL`) and resets the sync bookkeeping (`ledger_attempts = 0`, `last_republished_at = NULL`, `ledger_failed_at = NULL`). A link for a payment that does not exist logs a warning and is acknowledged. |
-| Schedule `familyledger-debt-sweep-{env}` (`rate(15 minutes)`) | `{"job":"reconciliation_sweep"}` | Takes at most 500 candidates per step in `last_republished_at ASC NULLS FIRST, created_at, id` order, skipping failed ones. Republishes `LoanPaymentRecorded` (`linked_transaction_id IS NULL`, `created_at <= now - 10m`) and `LoanPaymentReversed` (`linked_transaction_id IS NOT NULL AND reversal_transaction_id IS NULL`, `reversed_at <= now - 10m`), each with `ledger_attempts += 1`, `last_republished_at = now`. A candidate that already had `8` republishes gets `ledger_failed_at = now` instead and is counted once in `FailedLoanPaymentLedgerizations`. |
+| `LedgerEventsQueue` → `familyledger-ledger-events-{env}` | `LoanPaymentRecorded`/`Reversed`, `RecurringPaymentRecorded`/`RecordReversed`, `GoalContributionRecorded`/`Reversed` | Creates idempotent `loan_payment` / `expense` / `transfer` (`source_type` + `source_id`) or standalone `Reversal` transactions (`LD-28..47`), publishing `TransactionRecorded` + the corresponding `*Ledgerized` or `*ReversalLedgerized` event on every delivery (duplicates included). Reversal before original ledgerization acks without failure for sweep retry. |
+| `DebtEventsQueue` / `RecurringEventsQueue` / `PlanningEventsQueue` → `debt_events` / `recurring_events` / `planning_events` | `*Ledgerized`, `*ReversalLedgerized` | Sets `linked_transaction_id` or `reversal_transaction_id` once (`WHERE ... IS NULL`) and resets sync bookkeeping (`ledger_attempts = 0`, `last_republished_at = NULL`, `ledger_failed_at = NULL`). Unknown IDs log a warning and are acknowledged. |
+| Schedules `familyledger-{debt,recurring,planning}-sweep-{env}` (`rate(15 minutes)`) | `{"job":"reconciliation_sweep"}` | Takes at most 500 pending candidates per step in `last_republished_at ASC NULLS FIRST, created_at, id` order (skipping failed ones). Republishes `*Recorded` (`created_at <= now - 10m`) and `*Reversed` (`reversed_at <= now - 10m`), incrementing `ledger_attempts`. A candidate that already had `8` republishes gets `ledger_failed_at = now` instead and is counted once in `Failed*Ledgerizations`. |
 
-**Alarms.** `DebtStalePendingPaymentsAlarm` (`StalePendingLoanPayments > 0`, `Period 1800`, missing data = `missing`, so a sweep that stops running shows up as `INSUFFICIENT_DATA`) and `DebtFailedLoanPaymentLedgerizationsAlarm` (`FailedLoanPaymentLedgerizations >= 1` in `30 min`).
+**Alarms.** `*StalePending*Alarm` (`> 0`, `Period 1800`, missing data = `missing`, so a stopped sweep surfaces as `INSUFFICIENT_DATA`) and `*Failed*LedgerizationsAlarm` (`>= 1` in `30 min`).
 
-**Failed ledgerization (`ledger_status: "failed"`).** A payment whose ledger step kept failing (typically: the payer account was soft-deleted before the ledger row existed, so `ledger_events` rejects it with `ACCOUNT_DELETED`) stops being republished after `8` attempts. `GET /loans/{id}/payments` shows `ledger_status: "failed"`; a failed **reversal** step shows `"failed"` with `reversed_at` set and `reversal_transaction_id == null`. The balance of the loan is already correct; only the ledger row is missing. Fix it in one of two ways:
+**Failed ledgerization (`ledger_status: "failed"`).** An item whose ledger step kept failing (for example, a deleted account) stops being republished after `8` attempts. Restore the cause (or reverse the source item), then reset **only** that row as `admin` or `familyledger_app` (never reset in bulk):
 
-1. **Restore the cause, then reset the counter.** Restore the payer account (or fix whatever `ledger_events` logs as the error), then, as `admin` or `familyledger_app`, reset exactly that payment. The next sweep republishes it:
-   ```sql
-   UPDATE debt_loan_payments
-   SET ledger_attempts = 0, ledger_failed_at = NULL
-   WHERE family_id = $1 AND id = $2;
-   ```
-   Always qualify by `family_id` and `id`; never reset in bulk.
-2. **Or reverse the payment** (`POST /loans/{id}/payments/{payment_id}/reverse`, latest payment only) and record it again from a live account.
+```sql
+-- Loan payment:
+UPDATE debt_loan_payments        SET ledger_attempts = 0, ledger_failed_at = NULL WHERE family_id = $1 AND id = $2;
+-- Recurring payment record:
+UPDATE recurring_payment_records SET ledger_attempts = 0, ledger_failed_at = NULL WHERE family_id = $1 AND id = $2;
+-- Goal contribution:
+UPDATE goal_contributions        SET ledger_attempts = 0, ledger_failed_at = NULL WHERE family_id = $1 AND id = $2;
+```
 
-A late success (a `LoanPaymentLedgerized` arriving after the failure was set) clears the failure by itself.
+A late `*Ledgerized` delivery arriving after `ledger_failed_at` was set clears the failure by itself.
 
 <details open>
 <summary><strong>PowerShell</strong></summary>
 
 ```powershell
 # 1. Verify EventBridge scheduler & SQS event source mappings
-aws scheduler list-schedules --name-prefix "familyledger-debt-" --region $REGION --query "Schedules[].{Name:Name,State:State}"
-aws lambda list-event-source-mappings --function-name "familyledger-ledger-events-$ENV" --region $REGION --query "EventSourceMappings[].{State:State,Batch:BatchSize}"
-aws lambda list-event-source-mappings --function-name "familyledger-debt-events-$ENV"   --region $REGION --query "EventSourceMappings[].{State:State,Batch:BatchSize}"
+foreach ($prefix in "familyledger-debt-", "familyledger-recurring-", "familyledger-planning-") {
+  aws scheduler list-schedules --name-prefix $prefix --region $REGION --query "Schedules[].{Name:Name,State:State}"
+}
+foreach ($fn in "ledger-events", "debt-events", "recurring-events", "planning-events") {
+  aws lambda list-event-source-mappings --function-name "familyledger-$fn-$ENV" --region $REGION --query "EventSourceMappings[].{Fn:'$fn',State:State,Batch:BatchSize}"
+}
 
-# 2. Check LedgerEvents & DebtEvents DLQ depth
-foreach ($key in "LedgerEventsDeadLetterQueueUrl", "DebtEventsDeadLetterQueueUrl") {
+# 2. Check all choreography DLQ depths
+foreach ($key in "LedgerEventsDeadLetterQueueUrl", "DebtEventsDeadLetterQueueUrl", "RecurringEventsDeadLetterQueueUrl", "PlanningEventsDeadLetterQueueUrl") {
   $url = aws cloudformation describe-stacks --stack-name "familyledger-services-$ENV" --region $REGION --query "Stacks[0].Outputs[?OutputKey=='$key'].OutputValue" --output text
   $cnt = aws sqs get-queue-attributes --queue-url $url --attribute-names ApproximateNumberOfMessages --query Attributes.ApproximateNumberOfMessages --output text --region $REGION
   "$key -> $cnt"
 }
 
-# 3. Trigger an immediate reconciliation sweep (safe & idempotent)
-aws lambda invoke --function-name "familyledger-debt-events-$ENV" --region $REGION `
-  --cli-binary-format raw-in-base64-out --payload '{"job":"reconciliation_sweep"}' target/debt-sweep.json
-Get-Content target/debt-sweep.json; Remove-Item target/debt-sweep.json -Force
+# 3. Trigger immediate reconciliation sweeps (safe & idempotent)
+foreach ($fn in "debt-events", "recurring-events", "planning-events") {
+  aws lambda invoke --function-name "familyledger-$fn-$ENV" --region $REGION `
+    --cli-binary-format raw-in-base64-out --payload '{"job":"reconciliation_sweep"}' "target/$fn-sweep.json"
+  Get-Content "target/$fn-sweep.json"; Remove-Item "target/$fn-sweep.json" -Force
+}
 
-# 4. Redrive a DLQ after fixing the root cause (replace $DLQ_URL with LedgerEvents or DebtEvents DLQ URL)
+# 4. Redrive a DLQ after fixing the root cause (replace $DLQ_URL with the target DLQ URL)
 $DLQ_ARN = aws sqs get-queue-attributes --queue-url $DLQ_URL --attribute-names QueueArn --query Attributes.QueueArn --output text --region $REGION
 aws sqs start-message-move-task --source-arn $DLQ_ARN --region $REGION
 ```
@@ -1167,21 +1233,26 @@ aws sqs start-message-move-task --source-arn $DLQ_ARN --region $REGION
 
 ```bash
 # 1. Verify EventBridge scheduler & SQS event source mappings
-aws scheduler list-schedules --name-prefix "familyledger-debt-" --region "$REGION" --query "Schedules[].{Name:Name,State:State}"
-aws lambda list-event-source-mappings --function-name "familyledger-ledger-events-$ENV" --region "$REGION" --query "EventSourceMappings[].{State:State,Batch:BatchSize}"
-aws lambda list-event-source-mappings --function-name "familyledger-debt-events-$ENV"   --region "$REGION" --query "EventSourceMappings[].{State:State,Batch:BatchSize}"
+for prefix in familyledger-debt- familyledger-recurring- familyledger-planning-; do
+  aws scheduler list-schedules --name-prefix "$prefix" --region "$REGION" --query "Schedules[].{Name:Name,State:State}"
+done
+for fn in ledger-events debt-events recurring-events planning-events; do
+  aws lambda list-event-source-mappings --function-name "familyledger-$fn-$ENV" --region "$REGION" --query "EventSourceMappings[].{State:State,Batch:BatchSize}"
+done
 
-# 2. Check LedgerEvents & DebtEvents DLQ depth
-for key in LedgerEventsDeadLetterQueueUrl DebtEventsDeadLetterQueueUrl; do
+# 2. Check all choreography DLQ depths
+for key in LedgerEventsDeadLetterQueueUrl DebtEventsDeadLetterQueueUrl RecurringEventsDeadLetterQueueUrl PlanningEventsDeadLetterQueueUrl; do
   url="$(aws cloudformation describe-stacks --stack-name "familyledger-services-$ENV" --region "$REGION" --query "Stacks[0].Outputs[?OutputKey=='$key'].OutputValue" --output text)"
   cnt="$(aws sqs get-queue-attributes --queue-url "$url" --attribute-names ApproximateNumberOfMessages --query Attributes.ApproximateNumberOfMessages --output text --region "$REGION")"
   echo "$key -> $cnt"
 done
 
-# 3. Trigger an immediate reconciliation sweep (safe & idempotent)
-aws lambda invoke --function-name "familyledger-debt-events-$ENV" --region "$REGION" \
-  --cli-binary-format raw-in-base64-out --payload '{"job":"reconciliation_sweep"}' target/debt-sweep.json
-cat target/debt-sweep.json; rm -f target/debt-sweep.json
+# 3. Trigger immediate reconciliation sweeps (safe & idempotent)
+for fn in debt-events recurring-events planning-events; do
+  aws lambda invoke --function-name "familyledger-$fn-$ENV" --region "$REGION" \
+    --cli-binary-format raw-in-base64-out --payload '{"job":"reconciliation_sweep"}' "target/${fn}-sweep.json"
+  cat "target/${fn}-sweep.json"; rm -f "target/${fn}-sweep.json"
+done
 
 # 4. Redrive a DLQ after fixing the root cause
 DLQ_ARN="$(aws sqs get-queue-attributes --queue-url "$DLQ_URL" --attribute-names QueueArn --query Attributes.QueueArn --output text --region "$REGION")"

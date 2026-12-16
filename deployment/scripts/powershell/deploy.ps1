@@ -5,16 +5,16 @@
   runbook §3 Steps 1–8, Gate 2 checklist §8.4 and §9).
 .DESCRIPTION
   Steps, in order (-From starts at one, -Only runs one):
-    build     cargo lambda build of the 8 packages, sam validate --lint of the 3 templates
+    build     cargo lambda build of the 11 packages, sam validate --lint of the 3 templates
     cluster   find the Aurora DSQL cluster tagged for this ENV, or create one; wait until ACTIVE
     core      deploy familyledger-core-{env}; with -Callback cloudfront (default) a second pass
               points the Cognito callback and logout URLs at the CloudFront URL
     data      deploy familyledger-data-{env}
-    migrate   invoke familyledger-migrate-{env}; expects $EXPECTED_MIGRATIONS (46) applied
+    migrate   invoke familyledger-migrate-{env}; expects $EXPECTED_MIGRATIONS (48) applied
     grants    create familyledger_app + familyledger_fx_writer DB roles, map IAM roles, grant tables
     services  deploy familyledger-services-{env}
     outputs   load the stack outputs, write backend/.env.{env}, check the API answers 401
-    checks    wiring checks: 5 schedules, fetcher retries + DLQ, 3 alarms, 4 queue mappings
+    checks    wiring checks: 6 schedules, fetcher retries + DLQ, 14 alarms, 5 queue mappings
     fetch     first exchange-rate fetch, then a second one that must insert nothing
     spa       deploy-spa.ps1 (build, upload to S3, invalidate CloudFront)
 
@@ -125,7 +125,7 @@ function Step-build {
   foreach ($bin in $HH_LAMBDA_BINARIES) {
     if (-not (Test-Path (Join-Path $target "lambda/$bin/bootstrap"))) { Stop-HH "missing target/lambda/$bin/bootstrap" }
   }
-  Write-HHOk '14 binaries in target/lambda/'
+  Write-HHOk '15 binaries in target/lambda/'
   Push-Location $SAM_DIR
   try {
     foreach ($t in 'template.yaml', 'data-stream-template.yaml', 'services-template.yaml') {
@@ -248,8 +248,10 @@ function Step-grants {
     Invoke-Sql @('-c', 'GRANT SELECT, INSERT ON TABLE exchange_rates TO familyledger_fx_writer;') | Out-Null
     # Append-only tables: SELECT + INSERT.
     Invoke-Sql @('-c', 'GRANT SELECT, INSERT ON TABLE debt_repayment_plans TO familyledger_app;') | Out-Null
+    # Draft budget envelope replace-all (PUT /budget/{year}/{month}/envelopes; active budgets reject edits in domain).
+    Invoke-Sql @('-c', 'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE budget_envelopes TO familyledger_app;') | Out-Null
     # Mutable / soft-deletable tables (never _sqlx_migrations); no DELETE: soft deletes only.
-    Invoke-Sql @('-c', 'GRANT SELECT, INSERT, UPDATE ON TABLE family_families, family_members, family_invite_tokens, payment_accounts, account_balance_snapshots, ledger_categories, ledger_transactions, debt_loan_kinds, debt_loans, debt_loan_payments, recurring_payments, recurring_payment_records, budget_monthly_budgets, budget_envelopes, planning_savings_goals, goal_contributions TO familyledger_app;') | Out-Null
+    Invoke-Sql @('-c', 'GRANT SELECT, INSERT, UPDATE ON TABLE family_families, family_members, family_invite_tokens, payment_accounts, account_balance_snapshots, ledger_categories, ledger_transactions, debt_loan_kinds, debt_loans, debt_loan_payments, recurring_payments, recurring_payment_records, budget_monthly_budgets, planning_savings_goals, goal_contributions TO familyledger_app;') | Out-Null
     Invoke-Sql @('-c', 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES TO familyledger_app;') | Out-Null
 
     $mappings = (Invoke-Sql @('-tAc', 'SELECT * FROM sys.iam_pg_role_mappings')) -join "`n"
@@ -303,7 +305,7 @@ EVENT_BUS_NAME=$EVENT_BUS_NAME
 
 function Step-checks {
   $failures = 0
-  foreach ($name in 'debt-sweep', 'recurring-sweep', 'snapshot-sweep', 'snapshot-month-close', 'exchange-rate-fetch') {
+  foreach ($name in 'debt-sweep', 'recurring-sweep', 'planning-sweep', 'snapshot-sweep', 'snapshot-month-close', 'exchange-rate-fetch') {
     $state = aws scheduler get-schedule --name "familyledger-$name-$ENV" --region $REGION --query State --output text 2>$null
     if ($LASTEXITCODE -ne 0) { $state = 'MISSING' }
     if ($state -eq 'ENABLED') { Write-HHOk "schedule familyledger-$name-$ENV ENABLED" }
@@ -311,19 +313,19 @@ function Step-checks {
   }
 
   $cfg = aws lambda get-function-event-invoke-config --function-name "familyledger-exchange-rate-fetcher-$ENV" `
-    --region $REGION --output json | ConvertFrom-Json
-  $dest = $cfg.DestinationConfig.OnFailure.Destination
-  if ($cfg.MaximumRetryAttempts -eq 2 -and $dest -like "*familyledger-exchange-rate-fetch-dlq-$ENV") {
+    --region $REGION --query '[MaximumRetryAttempts, DestinationConfig.OnFailure.Destination]' --output json | ConvertFrom-Json
+  $dest = $cfg[1]
+  if ($cfg[0] -eq 2 -and $dest -like "*familyledger-exchange-rate-fetch-dlq-$ENV") {
     Write-HHOk 'fetcher: 2 async retries, on-failure destination the fetch DLQ'
   } else {
-    Write-HHErr "fetcher event invoke config: retries=$($cfg.MaximumRetryAttempts) destination=$dest"; $failures++
+    Write-HHErr "fetcher event invoke config: retries=$($cfg[0]) destination=$dest"; $failures++
   }
 
-  $count = [int](aws cloudwatch describe-alarms --alarm-name-prefix 'familyledger-exchange-rate-' --region $REGION `
-      --query 'length(MetricAlarms)' --output text)
-  if ($count -eq 3) { Write-HHOk '3 exchange-rate alarms' } else { Write-HHErr "$count exchange-rate alarms (expected 3)"; $failures++ }
+  $count = [int](aws cloudwatch describe-alarms --alarm-name-prefix 'familyledger-' --region $REGION `
+      --query "length(MetricAlarms[?ends_with(AlarmName, '-$ENV')])" --output text)
+  if ($count -eq 14) { Write-HHOk '14 CloudWatch alarms' } else { Write-HHErr "$count CloudWatch alarms (expected 14)"; $failures++ }
 
-  foreach ($name in 'ledger-events', 'debt-events', 'recurring-events', 'snapshot-worker') {
+  foreach ($name in 'ledger-events', 'debt-events', 'recurring-events', 'planning-events', 'snapshot-worker') {
     $state = aws lambda list-event-source-mappings --function-name "familyledger-$name-$ENV" --region $REGION `
       --query 'EventSourceMappings[0].State' --output text
     if ($state -eq 'Enabled') { Write-HHOk "queue mapping of familyledger-$name-$ENV Enabled" }
@@ -371,4 +373,4 @@ foreach ($s in $Steps) {
   Write-HHStep "Step $s"
   & "Step-$s"
 }
-Write-HHStep "Deploy finished. Next: smoke tests (smoke-tests.md §1–§2D), then browser checks at $(if ($CLOUDFRONT_URL) { $CLOUDFRONT_URL } else { 'the CloudFront URL' })"
+Write-HHStep "Deploy finished. Next: smoke tests (smoke-tests.md §1–§2E), then browser checks at $(if ($CLOUDFRONT_URL) { $CLOUDFRONT_URL } else { 'the CloudFront URL' })"

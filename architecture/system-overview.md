@@ -19,14 +19,16 @@ graph TD
     ServiceLambdas -->|Publish Domain Events| EventBridge[AWS EventBridge Bus]
     
     EventBridge -->|Scheduled Triggers| Scheduler[EventBridge Scheduler]
-    Scheduler -->|Month-Start Draft| BudgetLambda[Budget Service Lambda]
-    Scheduler -->|Month-End Snapshot| AccountsLambda[Accounts Service Lambda]
+    Scheduler -.->|Month-Start Draft - Sprint 7| BudgetLambda[Budget Service Lambda]
+    Scheduler -->|Month-End Snapshot| AccountsLambda[Snapshot Worker Lambda]
     Scheduler -->|Daily Rate Fetch| ExchangeLambda[Exchange Rate Fetcher Lambda]
+    Scheduler -->|15-min Reconciliation Sweeps| DebtEventsLambda[Debt / Recurring / Planning Events]
     
-    EventBridge -->|Async Reactions| NotifLambda[Notification Service Lambda]
-    EventBridge -->|Async Reactions| PlanningLambda[Planning Service Lambda]
-    EventBridge -->|Cross-Context Choreography| LedgerLambda[Ledger Service Lambda]
-    EventBridge -->|Cross-Context Choreography| DebtLambda[Debt Planner Lambda]
+    EventBridge -.->|Async Reactions - Sprint 7| NotifLambda[Notification Service Lambda]
+    EventBridge -->|Cross-Context Choreography| LedgerEventsLambda[Ledger Events Consumer]
+    EventBridge -->|Cross-Context Choreography| DebtEventsLambda
+    EventBridge -->|HTTP API| RecurringLambda[Recurring Service Lambda]
+    EventBridge -->|HTTP API| PlanningLambda[Planning Service Lambda]
     
     MigrateRunner[Migration Runner Lambda] -->|Schema DDL| DSQL
 ```
@@ -76,12 +78,12 @@ flowchart TD
 | :--- | :--- | :--- |
 | `family_service` | Workspace, members, invite tokens, role permissions | API Gateway |
 | `accounts_service` | Payment accounts (cards, bank, cash), monthly balance snapshots | API Gateway, EventBridge Scheduler |
-| `ledger_service` | Transactions, amendments/reversals, P2P transfers, cash withdrawals | API Gateway, EventBridge (`LoanPaymentRecorded`) |
-| `debt_planner_service` | Loans, custom loan kinds, payments, avalanche/snowball plan generation | API Gateway, EventBridge (`LoanPaymentLedgerized`, `LoanPaymentReversalLedgerized`), EventBridge Scheduler (reconciliation sweep) |
-| `recurring_service` | Fixed bills, subscriptions, rent, loan-bound insurance, committed amounts. *Sprint 6 B0 skeleton: the routes of `RECURRING_ROUTE_POLICIES` (`api/src/auth.rs`) are mounted behind the real auth middleware and answer `501 NOT_IMPLEMENTED` until B1–B2.* | API Gateway; planned: EventBridge (`LoanPaidOff`) |
-| `budget_service` | Monthly budgets, draft approval flow, envelope tracking, alert thresholds. *Sprint 6 B0 skeleton: `BUDGET_ROUTE_POLICIES`, `501 NOT_IMPLEMENTED` until B3–B4.* | API Gateway; planned: EventBridge Scheduler, EventBridge (`TransactionRecorded`) |
-| `planning_service` | Goal-based savings timelines and contribution tracking. *Sprint 6 B0 skeleton: `GOALS_ROUTE_POLICIES`, `501 NOT_IMPLEMENTED` until B5.* | API Gateway; planned: EventBridge |
-| `notification_service` | Web push & FCM push notifications | EventBridge, Scheduler |
+| `ledger_service` | Transactions, amendments/reversals, P2P transfers, cash withdrawals, official FX rate lookup (`ledger_events` consumer writes sourced rows) | API Gateway, EventBridge (`LoanPaymentRecorded`/`Reversed`, `RecurringPaymentRecorded`/`RecordReversed`, `GoalContributionRecorded`/`Reversed` via `ledger_events`) |
+| `debt_planner_service` | Loans, custom loan kinds, card linking, payments, reversals, avalanche/snowball plans with TDS default (`debt_events` consumer & 15-min sweep) | API Gateway, EventBridge (`LoanPaymentLedgerized`, `LoanPaymentReversalLedgerized` via `debt_events`), EventBridge Scheduler (15-min reconciliation sweep) |
+| `recurring_service` | Fixed bills, subscriptions, rent, loan-bound insurance, records & reversals (`recurring_events` consumer & 15-min sweep) | API Gateway, EventBridge (`RecurringPaymentLedgerized`, `RecurringPaymentReversalLedgerized` via `recurring_events`), EventBridge Scheduler (15-min reconciliation sweep); *planned (Sprint 7): `LoanPaidOff` notification* |
+| `budget_service` | Monthly budgets (`POST /budget/{year}/{month}` draft seeding), envelopes, Owner approval, spent & True Disposable Surplus evaluation | API Gateway; *planned (Sprint 7): 1st-of-month EventBridge Scheduler & threshold alerts* |
+| `planning_service` | Savings goals, derived pace/progress, contributions & reversals (`planning_events` consumer & 15-min sweep) | API Gateway, EventBridge (`GoalContributionLedgerized`, `GoalContributionReversalLedgerized` via `planning_events`), EventBridge Scheduler (15-min reconciliation sweep) |
+| `notification_service` *(planned, Sprint 7)* | Web push & FCM push notifications | EventBridge, Scheduler |
 | `exchange_rate_fetcher` | Daily rate fetching (BNM / ECB Frankfurter) $\rightarrow$ upserts `exchange_rates` | EventBridge Scheduler (daily) |
 | `migrate_runner` | Runs embedded SQLx schema migrations on deploy | Direct Invoke (CI/CD) |
 
@@ -91,6 +93,8 @@ flowchart TD
 
 | Schedule | Target Service | Action Description |
 | :--- | :--- | :--- |
-| **1st of month, 00:05 UTC** | `budget_service` | Creates `MonthlyBudget` in `Draft` status, pre-seeds committed envelopes from active `recurring_payments` and loan minimums, emits `BudgetDraftCreated` (push notification to Owner). |
-| **Last day of month, 23:00 UTC** | `accounts_service` | Iterates over active `payment_accounts`, computes final monthly closing balances from ledger transactions, and writes `account_balance_snapshots`. |
-| **Daily, 08:00 UTC** | `exchange_rate_fetcher` | Fetches latest official rates from National Bank of Moldova (BNM) or configured provider, upserts `exchange_rates`, and emits `ExchangeRatesRefreshed`. |
+| **1st of month, 00:05 UTC** *(planned, Sprint 7)* | `budget_service` | Calls the B3 draft-seeding service for `MonthlyBudget` in `Draft` status and emits `BudgetDraftCreated` (push notification to Owner). |
+| **Every 15 minutes** | `debt_events`, `recurring_events`, `planning_events` | Runs `{"job":"reconciliation_sweep"}` to republish pending ledgerization or reversal events (`>= 10 min`, max 8 attempts) and emit CloudWatch EMF metrics (`FamilyLedger/Debt`, `FamilyLedger/Recurring`, `FamilyLedger/Planning`). |
+| **Last day / 1st of month, 00:10 UTC** | `snapshot_worker` | `{"job":"month_end_close"}` closes the previous UTC month for active `payment_accounts` and writes `account_balance_snapshots` (after `WATERMARK_LAG`). |
+| **Daily, 02:30 UTC** | `snapshot_worker` | `{"job":"nightly_sweep"}` repairs stale `account_balance_snapshots` affected by backdated writes. |
+| **Daily, 16:30 UTC** | `exchange_rate_fetcher` | Fetches latest official rates from BNM (MDL) and Frankfurter/ECB (EUR), upserts `exchange_rates` insert-only. |

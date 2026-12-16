@@ -694,6 +694,216 @@ DLQ_URL="$(aws cloudformation describe-stacks --stack-name "familyledger-service
 aws sqs get-queue-attributes --queue-url "$DLQ_URL" --attribute-names ApproximateNumberOfMessages --region "$REGION"   # "0"
 ```
 
+### 2E. Sprint 6: Recurring Payments, Loan-Bound Insurance, Monthly Budget, TDS & Savings Goals
+
+Exercises `recurring_service` (`POST`/`GET /recurring`, `POST /recurring/{id}/records` + idempotent replay + `recurring_events` ledgerization, `422 CANNOT_MUTATE_SOURCED_TRANSACTION` (`LD-49`), `POST /recurring/{id}/records/{record_id}/reverse`, quarterly loan-bound insurance & `GET /loans/{id}.linked_insurance_count`), `budget_service` (`POST /budget/{y}/{m}` draft seeding + replay, `PUT …/envelopes` + TDS, `POST …/approve`, `409 BUDGET_ALREADY_ACTIVE`), `debt_planner_service` TDS default (`extra_budget_source = "budget_active"`, `debt_service_cost`), and `planning_service` (`POST`/`GET /goals`, `POST /goals/{id}/contributions` + replay + `planning_events` ledger transfer, `422 CANNOT_MUTATE_SOURCED_TRANSACTION`, and reversal). Run after §2D in the same shell: reuses `$FAMILY_ID`, `$ACC_ID` (`USD`, balance `900.00` after §2D step 3), `$LOAN_ID` (`Smoke Mortgage`, `USD`, `monthly_payment = 250.00`, balance `1000.00` after §2D step 7), `$GROCERIES_ID`, and `$ALICE_TOKEN` (`$A`).
+
+<details open>
+<summary><strong>PowerShell</strong></summary>
+
+```powershell
+# 1. Recurring payment + record + ledgerization + sourced-row protection + reversal
+$cats = Invoke-FlApi GET "/categories" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$SUBS_ID = ($cats.Body.items | Where-Object { $_.name -eq "Subscriptions" -and $_.is_system }).id
+$HOUSING_ID = ($cats.Body.items | Where-Object { $_.name -eq "Housing & Rent" -and $_.is_system }).id
+$today = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
+
+$rec = Invoke-FlApi POST "/recurring" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    name = "Smoke Internet"; kind = "subscription"; amount = @{ amount = "60.00"; currency = "USD" }
+    is_variable_amount = $false; frequency = "monthly"; frequency_config = @{ due_day = 15 }
+    payment_account_id = $ACC_ID; category_id = $SUBS_ID
+}
+$REC_ID = $rec.Body.id
+$recPayBody = @{ actual_amount = @{ amount = "60.00"; currency = "USD" }; paid_date = $today; idempotency_key = [guid]::NewGuid().Guid }
+$rp1 = Invoke-FlApi POST "/recurring/$REC_ID/records" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $recPayBody
+$REC_REC_ID = $rp1.Body.id
+$rpReplay = Invoke-FlApi POST "/recurring/$REC_ID/records" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $recPayBody
+Start-Sleep -Seconds 5
+$recList = Invoke-FlApi GET "/recurring/$REC_ID/records" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$recItem = $recList.Body.items | Where-Object { $_.id -eq $REC_REC_ID }
+$accAfterRec = Invoke-FlApi GET "/accounts/$ACC_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$delRecTx = Invoke-FlApi DELETE "/transactions/$($recItem.linked_transaction_id)" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$recRev = Invoke-FlApi POST "/recurring/$REC_ID/records/$REC_REC_ID/reverse" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+Start-Sleep -Seconds 5
+$accAfterRecRev = Invoke-FlApi GET "/accounts/$ACC_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"1. recurring=$($rec.Status) share=$($rec.Body.monthly_share.amount) rec=$($rp1.Status)/$($rpReplay.Status) same=$($rp1.Body.id -eq $rpReplay.Body.id) ledger=$($recItem.ledger_status) acc=$($accAfterRec.Body.current_balance.amount) del_tx=$($delRecTx.Status) $($delRecTx.Body.code) rev=$($recRev.Status) acc_restored=$($accAfterRecRev.Body.current_balance.amount)"
+
+# 2. Quarterly loan-bound insurance -> monthly_share=50.00, linked_insurance_count=1, stored plan stale
+$ins = Invoke-FlApi POST "/recurring" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    name = "Smoke Mortgage Insurance"; kind = "insurance"; amount = @{ amount = "150.00"; currency = "USD" }
+    is_variable_amount = $false; frequency = "quarterly"; frequency_config = @{ due_day = 1; anchor_month = 1 }
+    payment_account_id = $ACC_ID; category_id = $HOUSING_ID; linked_loan_id = $LOAN_ID
+}
+$linkedRecs = Invoke-FlApi GET "/recurring?linked_loan_id=$LOAN_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$loanWithIns = Invoke-FlApi GET "/loans/$LOAN_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$planStale = Invoke-FlApi GET "/loans/repayment-plan?strategy=avalanche" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"2. insurance=$($ins.Status) share=$($ins.Body.monthly_share.amount) linked_list=$($linkedRecs.Body.items.Count) loan_ins_count=$($loanWithIns.Body.linked_insurance_count) plan_stale=$($planStale.Body.is_stale)"
+
+# 3. Monthly budget draft + envelopes + TDS + Owner approval + active edit lock
+$nowUtc = (Get-Date).ToUniversalTime()
+$YEAR = $nowUtc.Year; $MONTH = $nowUtc.Month
+$b1 = Invoke-FlApi POST "/budget/$YEAR/$MONTH" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$b2 = Invoke-FlApi POST "/budget/$YEAR/$MONTH" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$bPut = Invoke-FlApi PUT "/budget/$YEAR/$MONTH/envelopes" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    total_income_expected = @{ amount = "3000.00"; currency = "USD" }
+    envelopes = @(
+        @{ kind = "committed"; category_id = $SUBS_ID; limit_amount = @{ amount = "60.00"; currency = "USD" }; order_index = 0 },
+        @{ kind = "discretionary"; category_id = $GROCERIES_ID; limit_amount = @{ amount = "400.00"; currency = "USD" }; order_index = 1 }
+    )
+}
+$bApp = Invoke-FlApi POST "/budget/$YEAR/$MONTH/approve" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$bLocked = Invoke-FlApi PUT "/budget/$YEAR/$MONTH/envelopes" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    total_income_expected = @{ amount = "3000.00"; currency = "USD" }; envelopes = @()
+}
+"3. budget create=$($b1.Status)/$($b2.Status) put=$($bPut.Status) tds=$($bPut.Body.true_disposable_surplus.amount) approve=$($bApp.Status) status=$($bApp.Body.status) locked=$($bLocked.Status) $($bLocked.Body.code)"
+
+# 4. Planner defaults extra_budget from active budget TDS and includes insurance in DebtServiceCost
+$planTds = Invoke-FlApi POST "/loans/repayment-plan/generate" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{ strategy = "avalanche" }
+$loanSum = $planTds.Body.loan_summaries | Where-Object { $_.loan_id -eq $LOAN_ID }
+"4. tds_plan=$($planTds.Status) source=$($planTds.Body.extra_budget_source) extra=$($planTds.Body.extra_budget.amount) debt_service_cost=$($loanSum.debt_service_cost.amount)"
+
+# 5. Savings goal + linked vault account + contribution + ledger transfer + sourced-row protection + reversal
+$vault = Invoke-FlApi POST "/accounts" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    name = "Smoke Vault"; kind = "bank_account"; currency = "USD"; opening_balance = "0.00"; included_in_budget = $false
+}
+$VAULT_ID = $vault.Body.id
+$targetDate = $nowUtc.AddYears(1).ToString("yyyy-MM-dd")
+$goal = Invoke-FlApi POST "/goals" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body @{
+    name = "Smoke Emergency"; target_amount = @{ amount = "200.00"; currency = "USD" }
+    target_date = $targetDate; linked_account_id = $VAULT_ID
+}
+$GOAL_ID = $goal.Body.id
+$contribBody = @{
+    amount = @{ amount = "200.00"; currency = "USD" }; contributed_date = $today
+    source_account_id = $ACC_ID; note = "First deposit"; idempotency_key = [guid]::NewGuid().Guid
+}
+$c1 = Invoke-FlApi POST "/goals/$GOAL_ID/contributions" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $contribBody
+$CONTRIB_ID = $c1.Body.id
+$cReplay = Invoke-FlApi POST "/goals/$GOAL_ID/contributions" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID -Body $contribBody
+$goalAchieved = Invoke-FlApi GET "/goals/$GOAL_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+Start-Sleep -Seconds 5
+$cList = Invoke-FlApi GET "/goals/$GOAL_ID/contributions" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$cItem = $cList.Body.items | Where-Object { $_.id -eq $CONTRIB_ID }
+$accAfterGoal = Invoke-FlApi GET "/accounts/$ACC_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$vaultAfterGoal = Invoke-FlApi GET "/accounts/$VAULT_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$delGoalTx = Invoke-FlApi DELETE "/transactions/$($cItem.linked_transaction_id)" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$cRev = Invoke-FlApi POST "/goals/$GOAL_ID/contributions/$CONTRIB_ID/reverse" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+Start-Sleep -Seconds 5
+$goalRestored = Invoke-FlApi GET "/goals/$GOAL_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$accFinal = Invoke-FlApi GET "/accounts/$ACC_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+$vaultFinal = Invoke-FlApi GET "/accounts/$VAULT_ID" -Token $ALICE_TOKEN -FamilyId $FAMILY_ID
+"5. goal=$($goal.Status) contrib=$($c1.Status)/$($cReplay.Status) achieved=$($goalAchieved.Body.status) saved=$($goalAchieved.Body.current_saved.amount) ledger=$($cItem.ledger_status) acc=$($accAfterGoal.Body.current_balance.amount) vault=$($vaultAfterGoal.Body.current_balance.amount) del_tx=$($delGoalTx.Status) $($delGoalTx.Body.code) rev=$($cRev.Status) final_status=$($goalRestored.Body.status) acc_final=$($accFinal.Body.current_balance.amount) vault_final=$($vaultFinal.Body.current_balance.amount)"
+```
+
+</details>
+
+<details>
+<summary><strong>Bash / Zsh</strong> (needs <code>curl</code> and <code>jq</code>)</summary>
+
+```bash
+# 1. Recurring payment + record + ledgerization + sourced-row protection + reversal
+fl_api GET /categories "$A" "$FAMILY_ID"
+SUBS_ID="$(jq -r '.items[] | select(.name=="Subscriptions" and .is_system) | .id' <<<"$BODY")"
+HOUSING_ID="$(jq -r '.items[] | select(.name=="Housing & Rent" and .is_system) | .id' <<<"$BODY")"
+TODAY="$(date -u +%Y-%m-%d)"
+
+REC_BODY="$(jq -nc --arg acc "$ACC_ID" --arg cat "$SUBS_ID" \
+  '{name:"Smoke Internet", kind:"subscription", amount:{amount:"60.00",currency:"USD"},
+    is_variable_amount:false, frequency:"monthly", frequency_config:{due_day:15},
+    payment_account_id:$acc, category_id:$cat}')"
+fl_api POST /recurring "$A" "$FAMILY_ID" "$REC_BODY"; RS=$STATUS
+REC_ID="$(jq -r .id <<<"$BODY")"; RSHARE="$(jq -r .monthly_share.amount <<<"$BODY")"
+REC_PAY="$(jq -nc --arg d "$TODAY" --arg k "$(uuid)" '{actual_amount:{amount:"60.00",currency:"USD"}, paid_date:$d, idempotency_key:$k}')"
+fl_api POST "/recurring/$REC_ID/records" "$A" "$FAMILY_ID" "$REC_PAY"; RP1=$STATUS; REC_REC_ID="$(jq -r .id <<<"$BODY")"
+fl_api POST "/recurring/$REC_ID/records" "$A" "$FAMILY_ID" "$REC_PAY"; RP2=$STATUS; RSAME="$([ "$(jq -r .id <<<"$BODY")" = "$REC_REC_ID" ] && echo true || echo false)"
+sleep 5
+fl_api GET "/recurring/$REC_ID/records" "$A" "$FAMILY_ID"
+REC_ITEM="$(jq -c --arg id "$REC_REC_ID" '.items[] | select(.id==$id)' <<<"$BODY")"
+REC_TX="$(jq -r .linked_transaction_id <<<"$REC_ITEM")"
+fl_api GET "/accounts/$ACC_ID" "$A" "$FAMILY_ID"; ABAL="$(jq -r .current_balance.amount <<<"$BODY")"
+fl_api DELETE "/transactions/$REC_TX" "$A" "$FAMILY_ID"; DEL_S="$STATUS $(jq -r .code <<<"$BODY")"
+fl_api POST "/recurring/$REC_ID/records/$REC_REC_ID/reverse" "$A" "$FAMILY_ID"; REV_S=$STATUS
+sleep 5
+fl_api GET "/accounts/$ACC_ID" "$A" "$FAMILY_ID"
+echo "1. recurring=$RS share=$RSHARE rec=$RP1/$RP2 same=$RSAME ledger=$(jq -r .ledger_status <<<"$REC_ITEM") acc=$ABAL del_tx=$DEL_S rev=$REV_S acc_restored=$(jq -r .current_balance.amount <<<"$BODY")"
+
+# 2. Quarterly loan-bound insurance -> monthly_share=50.00, linked_insurance_count=1, stored plan stale
+INS_BODY="$(jq -nc --arg acc "$ACC_ID" --arg cat "$HOUSING_ID" --arg loan "$LOAN_ID" \
+  '{name:"Smoke Mortgage Insurance", kind:"insurance", amount:{amount:"150.00",currency:"USD"},
+    is_variable_amount:false, frequency:"quarterly", frequency_config:{due_day:1,anchor_month:1},
+    payment_account_id:$acc, category_id:$cat, linked_loan_id:$loan}')"
+fl_api POST /recurring "$A" "$FAMILY_ID" "$INS_BODY"; IS=$STATUS; ISHARE="$(jq -r .monthly_share.amount <<<"$BODY")"
+fl_api GET "/recurring?linked_loan_id=$LOAN_ID" "$A" "$FAMILY_ID"; LCNT="$(jq '.items|length' <<<"$BODY")"
+fl_api GET "/loans/$LOAN_ID" "$A" "$FAMILY_ID"; LICNT="$(jq .linked_insurance_count <<<"$BODY")"
+fl_api GET "/loans/repayment-plan?strategy=avalanche" "$A" "$FAMILY_ID"
+echo "2. insurance=$IS share=$ISHARE linked_list=$LCNT loan_ins_count=$LICNT plan_stale=$(jq .is_stale <<<"$BODY")"
+
+# 3. Monthly budget draft + envelopes + TDS + Owner approval + active edit lock
+YEAR="$(date -u +%Y)"; MONTH="$(date -u +%-m)"
+fl_api POST "/budget/$YEAR/$MONTH" "$A" "$FAMILY_ID"; BS1=$STATUS
+fl_api POST "/budget/$YEAR/$MONTH" "$A" "$FAMILY_ID"; BS2=$STATUS
+B_PUT="$(jq -nc --arg sub "$SUBS_ID" --arg gro "$GROCERIES_ID" \
+  '{total_income_expected:{amount:"3000.00",currency:"USD"},
+    envelopes:[
+      {kind:"committed", category_id:$sub, limit_amount:{amount:"60.00",currency:"USD"}, order_index:0},
+      {kind:"discretionary", category_id:$gro, limit_amount:{amount:"400.00",currency:"USD"}, order_index:1}
+    ]}')"
+fl_api PUT "/budget/$YEAR/$MONTH/envelopes" "$A" "$FAMILY_ID" "$B_PUT"; BP=$STATUS; TDS="$(jq -r .true_disposable_surplus.amount <<<"$BODY")"
+fl_api POST "/budget/$YEAR/$MONTH/approve" "$A" "$FAMILY_ID"; BA=$STATUS; BSTAT="$(jq -r .status <<<"$BODY")"
+fl_api PUT "/budget/$YEAR/$MONTH/envelopes" "$A" "$FAMILY_ID" '{"total_income_expected":{"amount":"3000.00","currency":"USD"},"envelopes":[]}'
+echo "3. budget create=$BS1/$BS2 put=$BP tds=$TDS approve=$BA status=$BSTAT locked=$STATUS $(jq -r .code <<<"$BODY")"
+
+# 4. Planner defaults extra_budget from active budget TDS and includes insurance in DebtServiceCost
+fl_api POST /loans/repayment-plan/generate "$A" "$FAMILY_ID" '{"strategy":"avalanche"}'
+DSC="$(jq -r --arg l "$LOAN_ID" '.loan_summaries[] | select(.loan_id==$l) | .debt_service_cost.amount' <<<"$BODY")"
+echo "4. tds_plan=$STATUS source=$(jq -r .extra_budget_source <<<"$BODY") extra=$(jq -r .extra_budget.amount <<<"$BODY") debt_service_cost=$DSC"
+
+# 5. Savings goal + linked vault account + contribution + ledger transfer + sourced-row protection + reversal
+fl_api POST /accounts "$A" "$FAMILY_ID" '{"name":"Smoke Vault","kind":"bank_account","currency":"USD","opening_balance":"0.00","included_in_budget":false}'
+VAULT_ID="$(jq -r .id <<<"$BODY")"
+TARGET_DATE="$(date -u -d '+1 year' +%Y-%m-%d 2>/dev/null || date -u -v+1y +%Y-%m-%d)"
+GOAL_BODY="$(jq -nc --arg td "$TARGET_DATE" --arg v "$VAULT_ID" \
+  '{name:"Smoke Emergency", target_amount:{amount:"200.00",currency:"USD"}, target_date:$td, linked_account_id:$v}')"
+fl_api POST /goals "$A" "$FAMILY_ID" "$GOAL_BODY"; GS=$STATUS; GOAL_ID="$(jq -r .id <<<"$BODY")"
+CONTRIB_BODY="$(jq -nc --arg acc "$ACC_ID" --arg d "$TODAY" --arg k "$(uuid)" \
+  '{amount:{amount:"200.00",currency:"USD"}, contributed_date:$d, source_account_id:$acc, note:"First deposit", idempotency_key:$k}')"
+fl_api POST "/goals/$GOAL_ID/contributions" "$A" "$FAMILY_ID" "$CONTRIB_BODY"; CS1=$STATUS; CONTRIB_ID="$(jq -r .id <<<"$BODY")"
+fl_api POST "/goals/$GOAL_ID/contributions" "$A" "$FAMILY_ID" "$CONTRIB_BODY"; CS2=$STATUS
+fl_api GET "/goals/$GOAL_ID" "$A" "$FAMILY_ID"; AST="$(jq -r .status <<<"$BODY")"; ASAV="$(jq -r .current_saved.amount <<<"$BODY")"
+sleep 5
+fl_api GET "/goals/$GOAL_ID/contributions" "$A" "$FAMILY_ID"
+C_ITEM="$(jq -c --arg id "$CONTRIB_ID" '.items[] | select(.id==$id)' <<<"$BODY")"
+GOAL_TX="$(jq -r .linked_transaction_id <<<"$C_ITEM")"
+fl_api GET "/accounts/$ACC_ID" "$A" "$FAMILY_ID"; ABAL="$(jq -r .current_balance.amount <<<"$BODY")"
+fl_api GET "/accounts/$VAULT_ID" "$A" "$FAMILY_ID"; VBAL="$(jq -r .current_balance.amount <<<"$BODY")"
+fl_api DELETE "/transactions/$GOAL_TX" "$A" "$FAMILY_ID"; GDEL="$STATUS $(jq -r .code <<<"$BODY")"
+fl_api POST "/goals/$GOAL_ID/contributions/$CONTRIB_ID/reverse" "$A" "$FAMILY_ID"; GREV=$STATUS
+sleep 5
+fl_api GET "/goals/$GOAL_ID" "$A" "$FAMILY_ID"; FST="$(jq -r .status <<<"$BODY")"
+fl_api GET "/accounts/$ACC_ID" "$A" "$FAMILY_ID"; AFIN="$(jq -r .current_balance.amount <<<"$BODY")"
+fl_api GET "/accounts/$VAULT_ID" "$A" "$FAMILY_ID"
+echo "5. goal=$GS contrib=$CS1/$CS2 achieved=$AST saved=$ASAV ledger=$(jq -r .ledger_status <<<"$C_ITEM") acc=$ABAL vault=$VBAL del_tx=$GDEL rev=$GREV final_status=$FST acc_final=$AFIN vault_final=$(jq -r .current_balance.amount <<<"$BODY")"
+```
+
+</details>
+
+Confirm zero `ERROR` entries across the Sprint 6 Lambdas, check empty DLQs, and exercise manual reconciliation sweeps:
+
+```bash
+for fn in recurring-service budget-service planning-service recurring-events planning-events; do
+  aws logs tail "/aws/lambda/familyledger-${fn}-${ENV}" --since 10m --region "$REGION"
+done
+for key in RecurringEventsDeadLetterQueueUrl PlanningEventsDeadLetterQueueUrl; do
+  DLQ_URL="$(aws cloudformation describe-stacks --stack-name "familyledger-services-${ENV}" --region "$REGION" \
+    --query "Stacks[0].Outputs[?OutputKey=='${key}'].OutputValue" --output text)"
+  echo "$key -> $(aws sqs get-queue-attributes --queue-url "$DLQ_URL" --attribute-names ApproximateNumberOfMessages --query Attributes.ApproximateNumberOfMessages --output text --region "$REGION")"
+done
+aws lambda invoke --function-name "familyledger-recurring-events-${ENV}" --region "$REGION" \
+  --cli-binary-format raw-in-base64-out --payload '{"job":"reconciliation_sweep"}' /dev/stdout
+aws lambda invoke --function-name "familyledger-planning-events-${ENV}" --region "$REGION" \
+  --cli-binary-format raw-in-base64-out --payload '{"job":"reconciliation_sweep"}' /dev/stdout
+```
+
 ---
 
 ## 3. Browser checklist and running the SPA locally

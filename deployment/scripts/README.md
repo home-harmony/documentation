@@ -8,9 +8,9 @@ Each script exists twice and behaves the same way: [`bash/`](./bash/) for Bash 3
 | :--- | :--- | :--- |
 | `env` | A.4, Step 7 | Sets the session variables (`REGION`, `ENV`, `ACCOUNT_ID`, folders, stack outputs, cluster id) and the helpers the other scripts use. Source or dot-source it to get the variables in your own shell for the [smoke tests](../smoke-tests.md). |
 | `check-tools` | A.1–A.3 | Checks every tool, the Docker engine, the AWS sign-in and the three clones. |
-| `gates` | B.1–B.6 | fmt, clippy, tests (with the counts), the PostgreSQL 16 suites, coverage (≥ 95 % on `debt/repayment/mod.rs` and `fx/mod.rs`), frontend lint/test/build, `sam validate`, the 10 ARM64 binaries. |
+| `gates` | B.1–B.6 | fmt, clippy, tests (with the counts), the five PostgreSQL 16 suites, coverage (≥ 95 % on `debt/repayment/mod.rs` and `fx/mod.rs`), frontend lint/test/build, `sam validate`, the 15 ARM64 binaries. |
 | `teardown` | C.1–C.6 | **Deletes the `dev` environment and its data:** services → data → SPA bucket → core → Aurora DSQL cluster → Lambda log groups, then checks nothing is left. Asks you to type the account id (unless `--yes`). |
-| `deploy` | D.1–D.10 | cluster → core (two passes for the CloudFront callback) → data → migrations (46) → database grants → services → outputs and `backend/.env.dev` → wiring checks → first rate fetch → SPA. Can resume from any step. |
+| `deploy` | D.1–D.10 | cluster → core (two passes for the CloudFront callback) → data → migrations (48) → database grants → services → outputs and `backend/.env.dev` → wiring checks (6 schedules, 5 queue mappings, 14 alarms) → first rate fetch → SPA. Can resume from any step. |
 | `deploy-spa` | D.10, runbook §4.1B | Builds the SPA against the deployed stacks, uploads it, invalidates CloudFront. Use it alone for every SPA release. |
 | `cognito-client` | [smoke tests "Verify the client"](../smoke-tests.md#verify-the-client-after-the-revert) | `verify` or `repair` the Cognito app client against what `core` deployed; `delete-test-users` removes the smoke-test users. |
 
@@ -33,7 +33,7 @@ Run from the `documentation/` folder. On Bash, run each script as shown (they ar
 | 3. Delete the old environment | `deployment/scripts/bash/teardown.sh` | `deployment/scripts/powershell/teardown.ps1` |
 | 4. Deploy (45–60 min) | `deployment/scripts/bash/deploy.sh --skip-spa-checks` | `deployment/scripts/powershell/deploy.ps1 -SkipSpaChecks` |
 | 5. Session variables for the smoke tests | `source deployment/scripts/bash/env.sh` | `. deployment/scripts/powershell/env.ps1` |
-| 6. Smoke tests | [smoke-tests.md](../smoke-tests.md) §1, §2, §2C, §2D, then the browser checks of §3 | same |
+| 6. Smoke tests | [smoke-tests.md](../smoke-tests.md) §1, §2, §2C, §2D, §2E, then the browser checks of §3 | same |
 | 7. Clean up after the smoke tests | `deployment/scripts/bash/cognito-client.sh delete-test-users`, then `… verify` | `deployment/scripts/powershell/cognito-client.ps1 delete-test-users`, then `… verify` |
 
 `sam deploy` shows each change set and asks before applying it. Add `--yes` / `-Yes` to `deploy` to skip the questions once you trust the run.

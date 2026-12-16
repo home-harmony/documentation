@@ -33,18 +33,18 @@ export DOCS_DIR="$WORKSPACE/documentation"
 export REGION="${REGION:-us-east-1}"
 export ENV="${ENV:-dev}"
 
-# Values the Sprint 5 release is expected to produce (sprint-5-fresh-deploy.md).
-export EXPECTED_MIGRATIONS="${EXPECTED_MIGRATIONS:-46}"
+# Values the Sprint 6 release is expected to produce (sprint-6-gate-2-checklist.md).
+export EXPECTED_MIGRATIONS="${EXPECTED_MIGRATIONS:-48}"
 export EXPECTED_TESTS_PASSED="${EXPECTED_TESTS_PASSED:-582}"
 export EXPECTED_TESTS_IGNORED="${EXPECTED_TESTS_IGNORED:-68}"
 export EXPECTED_PG_PASSED="${EXPECTED_PG_PASSED:-68}"
 export COVERAGE_THRESHOLD="${COVERAGE_THRESHOLD:-95}"
 
-# The 11 Lambda packages (14 binaries: ledger_service also builds ledger_events,
-# debt_planner_service also builds debt_events, recurring_service also builds recurring_events).
-# budget_service (B3+B4) & recurring_service (B1) are implemented; planning_service is Sprint 6 B5.
+# The 11 Lambda packages (15 binaries: ledger_service also builds ledger_events,
+# debt_planner_service also builds debt_events, recurring_service also builds recurring_events,
+# planning_service also builds planning_events).
 HH_LAMBDA_PACKAGES="migrate_runner cognito_pre_signup family_service accounts_service ledger_service debt_planner_service snapshot_worker exchange_rate_fetcher recurring_service budget_service planning_service"
-HH_LAMBDA_BINARIES="accounts_service budget_service cognito_pre_signup debt_events debt_planner_service exchange_rate_fetcher family_service ledger_events ledger_service migrate_runner planning_service recurring_events recurring_service snapshot_worker"
+HH_LAMBDA_BINARIES="accounts_service budget_service cognito_pre_signup debt_events debt_planner_service exchange_rate_fetcher family_service ledger_events ledger_service migrate_runner planning_events planning_service recurring_events recurring_service snapshot_worker"
 
 # ── Output ──────────────────────────────────────────────────────────────────────────────
 hh_step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }

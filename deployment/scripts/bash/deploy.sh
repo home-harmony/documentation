@@ -6,16 +6,16 @@
 #                  [--dsql-id <id>] [--yes] [--skip-spa-checks]
 #
 # Steps, in order (--from starts at one, --only runs one):
-#   build     cargo lambda build of the 8 packages, sam validate --lint of the 3 templates
+#   build     cargo lambda build of the 11 packages, sam validate --lint of the 3 templates
 #   cluster   find the Aurora DSQL cluster tagged for this ENV, or create one; wait until ACTIVE
 #   core      deploy familyledger-core-{env}; with --callback cloudfront (default) a second pass
 #             points the Cognito callback and logout URLs at the CloudFront URL
 #   data      deploy familyledger-data-{env}
-#   migrate   invoke familyledger-migrate-{env}; expects EXPECTED_MIGRATIONS (46) applied
+#   migrate   invoke familyledger-migrate-{env}; expects EXPECTED_MIGRATIONS (48) applied
 #   grants    create familyledger_app + familyledger_fx_writer DB roles, map IAM roles, grant tables
 #   services  deploy familyledger-services-{env}
 #   outputs   load the stack outputs, write backend/.env.{env}, check the API answers 401
-#   checks    wiring checks: 5 schedules, fetcher retries + DLQ, 3 alarms, 4 queue mappings
+#   checks    wiring checks: 6 schedules, fetcher retries + DLQ, 14 alarms, 5 queue mappings
 #   fetch     first exchange-rate fetch, then a second one that must insert nothing
 #   spa       deploy-spa.sh (build, upload to S3, invalidate CloudFront)
 #
@@ -100,7 +100,7 @@ step_build() {
   for bin in $HH_LAMBDA_BINARIES; do
     [ -f "target/lambda/$bin/bootstrap" ] || hh_die "missing target/lambda/$bin/bootstrap"
   done
-  hh_ok "14 binaries in target/lambda/"
+  hh_ok "15 binaries in target/lambda/"
   cd "$SAM_DIR"
   for t in template.yaml data-stream-template.yaml services-template.yaml; do
     sam validate -t "$t" --lint --region "$REGION"
@@ -236,8 +236,10 @@ step_grants() {
   run_sql -c "GRANT SELECT, INSERT ON TABLE exchange_rates TO familyledger_fx_writer;"
   # Append-only tables: SELECT + INSERT.
   run_sql -c "GRANT SELECT, INSERT ON TABLE debt_repayment_plans TO familyledger_app;"
+  # Draft budget envelope replace-all (PUT /budget/{year}/{month}/envelopes; active budgets reject edits in domain).
+  run_sql -c "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE budget_envelopes TO familyledger_app;"
   # Mutable / soft-deletable tables (never _sqlx_migrations); no DELETE: soft deletes only.
-  run_sql -c "GRANT SELECT, INSERT, UPDATE ON TABLE family_families, family_members, family_invite_tokens, payment_accounts, account_balance_snapshots, ledger_categories, ledger_transactions, debt_loan_kinds, debt_loans, debt_loan_payments, recurring_payments, recurring_payment_records, budget_monthly_budgets, budget_envelopes, planning_savings_goals, goal_contributions TO familyledger_app;"
+  run_sql -c "GRANT SELECT, INSERT, UPDATE ON TABLE family_families, family_members, family_invite_tokens, payment_accounts, account_balance_snapshots, ledger_categories, ledger_transactions, debt_loan_kinds, debt_loans, debt_loan_payments, recurring_payments, recurring_payment_records, budget_monthly_budgets, planning_savings_goals, goal_contributions TO familyledger_app;"
   run_sql -c "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES TO familyledger_app;"
 
   local mappings
@@ -290,7 +292,7 @@ EOF
 
 step_checks() {
   local failures=0 name state cfg retries dest count role policies
-  for name in debt-sweep recurring-sweep snapshot-sweep snapshot-month-close exchange-rate-fetch; do
+  for name in debt-sweep recurring-sweep planning-sweep snapshot-sweep snapshot-month-close exchange-rate-fetch; do
     state="$(aws scheduler get-schedule --name "familyledger-$name-$ENV" --region "$REGION" --query State --output text 2>/dev/null || echo MISSING)"
     if [ "$state" = ENABLED ]; then hh_ok "schedule familyledger-$name-$ENV ENABLED"
     else hh_err "schedule familyledger-$name-$ENV is $state"; failures=$((failures + 1)); fi
@@ -306,11 +308,12 @@ step_checks() {
     hh_err "fetcher event invoke config: retries=$retries destination=$dest"; failures=$((failures + 1))
   fi
 
-  count="$(aws cloudwatch describe-alarms --alarm-name-prefix "familyledger-exchange-rate-" --region "$REGION" \
-    --query 'length(MetricAlarms)' --output text 2>/dev/null || echo 0)"
-  if [ "$count" = 3 ]; then hh_ok "3 exchange-rate alarms"; else hh_err "$count exchange-rate alarms (expected 3)"; failures=$((failures + 1)); fi
+  count="$(aws cloudwatch describe-alarms --alarm-name-prefix "familyledger-" --region "$REGION" \
+    --query "length(MetricAlarms[?ends_with(AlarmName, '-$ENV')])" --output text 2>/dev/null || echo 0)"
+  if [ "$count" = 14 ]; then hh_ok "14 CloudWatch alarms"
+  else hh_err "$count CloudWatch alarms (expected 14)"; failures=$((failures + 1)); fi
 
-  for name in ledger-events debt-events recurring-events snapshot-worker; do
+  for name in ledger-events debt-events recurring-events planning-events snapshot-worker; do
     state="$(aws lambda list-event-source-mappings --function-name "familyledger-$name-$ENV" --region "$REGION" \
       --query 'EventSourceMappings[0].State' --output text 2>/dev/null || echo MISSING)"
     if [ "$state" = Enabled ]; then hh_ok "queue mapping of familyledger-$name-$ENV Enabled"
@@ -367,4 +370,4 @@ for s in $STEPS; do
   hh_step "Step $s"
   "step_$s"
 done
-hh_step "Deploy finished. Next: smoke tests (smoke-tests.md §1–§2D), then browser checks at ${CLOUDFRONT_URL:-the CloudFront URL}"
+hh_step "Deploy finished. Next: smoke tests (smoke-tests.md §1–§2E), then browser checks at ${CLOUDFRONT_URL:-the CloudFront URL}"

@@ -4,11 +4,11 @@
   Offline gates and builds (sprint-5-fresh-deploy.md Part B). Touches AWS only for `sam validate`.
 .DESCRIPTION
   B.1  cargo fmt --check, clippy -D warnings, cargo test --workspace (counts vs expected)
-  B.2  the three PostgreSQL 16 suites (Docker)            -SkipPg
+  B.2  the five PostgreSQL 16 suites (Docker)            -SkipPg
   B.3  coverage of domain, threshold on 2 files           -SkipCoverage
   B.4  pnpm install / lint / test / build                 -SkipFrontend
   B.5  sam validate --lint on the 3 templates
-  B.6  cargo lambda build of the 8 packages (10 binaries) -SkipBuilds
+  B.6  cargo lambda build of the 11 packages (15 binaries) -SkipBuilds
 
   Stops at the first failing command. Test counts that differ from the expected numbers are
   warnings (new commits change them); a coverage below the threshold fails.
@@ -74,6 +74,8 @@ try {
     Invoke-Logged $pgLog { cargo test -p infrastructure -- --ignored --test-threads=1 } 'infrastructure PG tests'
     Invoke-Logged $pgLog { cargo test -p ledger_service --test ledger_events_pg -- --ignored --test-threads=1 } 'ledger_events_pg'
     Invoke-Logged $pgLog { cargo test -p debt_planner_service --test debt_events_pg -- --ignored --test-threads=1 } 'debt_events_pg'
+    Invoke-Logged $pgLog { cargo test -p recurring_service --test recurring_events_pg -- --ignored --test-threads=1 } 'recurring_events_pg'
+    Invoke-Logged $pgLog { cargo test -p planning_service --test planning_events_pg -- --ignored --test-threads=1 } 'planning_events_pg'
     $pg = Get-TestTotals $pgLog
     if ($pg.Failed -gt 0) { Stop-HH "$($pg.Failed) PostgreSQL test(s) failed (log: $pgLog)" }
     if ($pg.Passed -eq $EXPECTED_PG_PASSED) { Write-HHOk "$($pg.Passed) passed" }
@@ -129,7 +131,7 @@ try {
 $summary.Add('B.5 sam validate: 3 templates valid')
 
 if (-not $SkipBuilds) {
-  Write-HHStep 'B.6 ARM64 Lambda builds (8 packages -> 10 binaries)'
+  Write-HHStep 'B.6 ARM64 Lambda builds (11 packages -> 15 binaries)'
   Assert-HHTools 'cargo-lambda'
   Push-Location $BACKEND_DIR
   try {
@@ -143,8 +145,8 @@ if (-not $SkipBuilds) {
       if ($hasFile -and -not ((file $bootstrap) -match 'aarch64')) { Stop-HH "$bin/bootstrap is not ARM aarch64" }
     }
   } finally { Pop-Location }
-  Write-HHOk '10 binaries in target/lambda/'
-  $summary.Add('B.6 Lambda builds: 10 ARM64 binaries')
+  Write-HHOk '15 binaries in target/lambda/'
+  $summary.Add('B.6 Lambda builds: 15 ARM64 binaries')
 }
 
 Write-HHStep 'Gates passed'

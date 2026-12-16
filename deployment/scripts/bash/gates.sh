@@ -4,11 +4,11 @@
 # Usage: gates.sh [--skip-pg] [--skip-coverage] [--skip-frontend] [--skip-builds]
 #
 #   B.1  cargo fmt --check, clippy -D warnings, cargo test --workspace (counts vs expected)
-#   B.2  the three PostgreSQL 16 suites (Docker)            --skip-pg
+#   B.2  the five PostgreSQL 16 suites (Docker)            --skip-pg
 #   B.3  coverage of domain, threshold on 2 files           --skip-coverage
 #   B.4  pnpm install / lint / test / build                 --skip-frontend
 #   B.5  sam validate --lint on the 3 templates
-#   B.6  cargo lambda build of the 8 packages (10 binaries) --skip-builds
+#   B.6  cargo lambda build of the 11 packages (15 binaries) --skip-builds
 #
 # Stops at the first failing command. Test counts that differ from the expected numbers are
 # reported as warnings (new commits change them); a coverage below the threshold fails.
@@ -62,6 +62,8 @@ if ! $skip_pg; then
   cargo test -p infrastructure -- --ignored --test-threads=1 2>&1 | tee -a "$pg_log"
   cargo test -p ledger_service --test ledger_events_pg -- --ignored --test-threads=1 2>&1 | tee -a "$pg_log"
   cargo test -p debt_planner_service --test debt_events_pg -- --ignored --test-threads=1 2>&1 | tee -a "$pg_log"
+  cargo test -p recurring_service --test recurring_events_pg -- --ignored --test-threads=1 2>&1 | tee -a "$pg_log"
+  cargo test -p planning_service --test planning_events_pg -- --ignored --test-threads=1 2>&1 | tee -a "$pg_log"
   read -r pg_passed pg_failed _ <<< "$(sum_results "$pg_log")"
   [ "$pg_failed" -eq 0 ] || hh_die "$pg_failed PostgreSQL test(s) failed (log: $pg_log)"
   [ "$pg_passed" -eq "$EXPECTED_PG_PASSED" ] && hh_ok "$pg_passed passed" ||
@@ -111,7 +113,7 @@ done
 note "B.5 sam validate: 3 templates valid"
 
 if ! $skip_builds; then
-  hh_step "B.6 ARM64 Lambda builds (8 packages -> 10 binaries)"
+  hh_step "B.6 ARM64 Lambda builds (11 packages -> 15 binaries)"
   hh_require cargo-lambda
   cd "$BACKEND_DIR"
   for pkg in $HH_LAMBDA_PACKAGES; do
@@ -123,8 +125,8 @@ if ! $skip_builds; then
       file "target/lambda/$bin/bootstrap" | grep -q 'aarch64' || hh_die "$bin/bootstrap is not ARM aarch64"
     fi
   done
-  hh_ok "10 binaries in target/lambda/"
-  note "B.6 Lambda builds: 10 ARM64 binaries"
+  hh_ok "15 binaries in target/lambda/"
+  note "B.6 Lambda builds: 15 ARM64 binaries"
 fi
 
 hh_step "Gates passed"
